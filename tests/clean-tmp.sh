@@ -230,13 +230,20 @@ alive() {
            exit (field[1] == "Z") }' "/proc/$1/stat" 2>/dev/null
 }
 
+# Waits up to 10 s for a non-empty file under the directory $1 whose path below
+# it matches the glob $2. The glob is expanded on every poll: the root of a run
+# is made after the run starts, so a glob expanded once at the call, before the
+# root exists, would stay as typed and never match.
 wait_for_file() {
     wait_n=0
-    while [ ! -s "$1" ] && [ "$wait_n" -lt 100 ]; do
+    while [ "$wait_n" -lt 100 ]; do
+        for wait_file in "$1"/$2; do
+            [ -s "$wait_file" ] && return 0
+        done
         wait_n=$((wait_n + 1))
         sleep 0.1
     done
-    [ -s "$1" ]
+    return 1
 }
 
 contains() {
@@ -280,7 +287,7 @@ self_test() {
         setsid sh -c "echo \$\$ > \"\$TMPDIR/writer\"; cd \"\$TMPDIR\"; while :; do echo x >> data; sleep 0.05; done" &
         wait' > /dev/null 2>&1 &
     wrapper=$!
-    wait_for_file "$sandbox"/firn-tests-root.??????.d/writer
+    wait_for_file "$sandbox" "firn-tests-root.??????.d/writer"
     writer=$(cat "$sandbox"/firn-tests-root.??????.d/writer 2>/dev/null)
     kill -TERM "$wrapper"
     wait "$wrapper"
@@ -298,7 +305,7 @@ self_test() {
         cd "$sandbox/firn-tests-root.DEAD01.d" || exit 1
         setsid sh -c 'echo $$ > ../dead-writer; while :; do echo x >> data; sleep 0.05; done' > /dev/null 2>&1 &
     )
-    wait_for_file "$sandbox/dead-writer"
+    wait_for_file "$sandbox" dead-writer
     dead_writer=$(cat "$sandbox/dead-writer" 2>/dev/null)
     TMPDIR=$sandbox sh "$script" true > /dev/null 2>&1
     rm -f "$sandbox/dead-writer"
