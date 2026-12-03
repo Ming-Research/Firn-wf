@@ -95,6 +95,10 @@ firn-test: $(BUILD)/firn-test
 $(BUILD)/firn-test: $(PIN) $(WHITEFOOTC) $(FIRN_SOURCES)
 	$(WHITEFOOTC) --par --par-call-grain off --graph $(FIRN_GRAPH) --entry firn --cache $(BUILD)/firn-test-cache -o $@
 
+# Every cargo test of the network cases runs through tests/clean-tmp.sh, which
+# gives the run a private TMPDIR that must be empty when the run ends.
+CLEAN_TMP := $(ROOT)/tests/clean-tmp.sh
+
 # Keep ptrace and process-stop experiments out of the ordinary suite's load:
 # its continuous-write rewrite cases must not compete with /proc stop polling.
 # Both selections are required; the serial selection must run all four cases.
@@ -102,13 +106,14 @@ $(BUILD)/firn-test: $(PIN) $(WHITEFOOTC) $(FIRN_SOURCES)
 # run last: the benchmark's numbers are claims of the research records.
 # list-ceiling is a test of its own, which the gate runs beside this one.
 test: firn-test
+	sh $(CLEAN_TMP) --self-test
 	@redis_bin=$$(REDIS_COMPAT_CACHE="$(REDIS_COMPAT_CACHE)" $(ROOT)/tests/redis-suite/reference.sh) && \
 	FIRN=$(BUILD)/firn-test REDIS_SERVER="$$redis_bin/redis-server" \
-	  cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked -- --skip rewrite_faults:: --show-output
+	  sh $(CLEAN_TMP) cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked -- --skip rewrite_faults:: --show-output
 	@redis_bin=$$(REDIS_COMPAT_CACHE="$(REDIS_COMPAT_CACHE)" $(ROOT)/tests/redis-suite/reference.sh) || exit $$?; \
 	log=$$(mktemp) || exit $$?; trap 'rm -f "$$log"' EXIT; \
 	FIRN=$(BUILD)/firn-test REDIS_SERVER="$$redis_bin/redis-server" \
-	  cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked --test network rewrite_faults:: -- \
+	  sh $(CLEAN_TMP) cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked --test network rewrite_faults:: -- \
 	  --test-threads=1 --nocapture >"$$log" 2>&1; status=$$?; cat "$$log"; \
 	[ $$status -eq 0 ] && grep -q '^test result: ok\. 4 passed' "$$log"
 	cargo test --manifest-path $(ROOT)/research/experiments/redis-bench/workload/Cargo.toml --locked \
@@ -123,7 +128,7 @@ network-case: firn-test
 	redis_bin=$$(REDIS_COMPAT_CACHE="$(REDIS_COMPAT_CACHE)" $(ROOT)/tests/redis-suite/reference.sh) || exit $$?; \
 	log=$$(mktemp) || exit $$?; trap 'rm -f "$$log"' EXIT; \
 	FIRN=$(BUILD)/firn-test REDIS_SERVER="$$redis_bin/redis-server" \
-	  cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked --test network -- \
+	  sh $(CLEAN_TMP) cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked --test network -- \
 	  --exact "$$case" --test-threads=1 --nocapture >"$$log" 2>&1; status=$$?; cat "$$log"; \
 	[ $$status -eq 0 ] || exit $$status; \
 	grep -q '^test result: ok\. 1 passed' "$$log" \
@@ -193,7 +198,7 @@ aof-sync-fault: firn-test
 	@test -x "$(REDIS_SERVER)" || { echo "aof-sync-fault: REDIS_SERVER=$(REDIS_SERVER) is not an executable" >&2; exit 1; }
 	@log=$$(mktemp) && trap 'rm -f "$$log"' EXIT && \
 	FIRN=$(BUILD)/firn-test FIRN_SYNC_FAULT_MOUNT="$(FIRN_SYNC_FAULT_MOUNT)" REDIS_SERVER="$(REDIS_SERVER)" \
-	  cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked --test network -- \
+	  sh $(CLEAN_TMP) cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked --test network -- \
 	  --ignored --exact --nocapture --test-threads=1 \
 	  aof_sync_fault::aof_sync_failure_refuses_writes_and_recovers_on_a_failing_device \
 	  aof_sync_fault::aof_sync_failure_keeps_a_write_acknowledged_at_a_page_end \
