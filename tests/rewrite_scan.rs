@@ -985,7 +985,7 @@ fn reconciled_scan_long_history_completes_under_writes_without_duplicate_effects
     // The case checks that S1 does no work proportional to the history, not
     // the disk's speed. The reread it guards against still fails it in memory
     // (test-stability.md in research/investigations/aof-rewrite).
-    let program = CompiledProgram::from_environment_under(std::path::Path::new("/dev/shm"));
+    let program = CompiledProgram::from_environment_in_memory();
     long_increment_history(&program);
     // Keep the 128-MiB history from triggering an automatic rewrite. Default
     // unlimited maxmemory retains R = 16 MiB, allowing ordinary switch I/O

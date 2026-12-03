@@ -290,6 +290,18 @@ impl CompiledProgram {
         }
     }
 
+    /// The program `FIRN` names, run in a fresh directory in memory, for a case
+    /// whose files must not wait behind a disk. The directory lies in the root
+    /// in `/dev/shm` that `tests/clean-tmp.sh` makes for the run and names in
+    /// `FIRN_TESTS_SHM`, so that it is removed even when the run is stopped;
+    /// a case that runs without the script uses `/dev/shm` itself.
+    pub fn from_environment_in_memory() -> Self {
+        let parent = std::env::var_os("FIRN_TESTS_SHM")
+            .filter(|path| !path.is_empty())
+            .map_or_else(|| PathBuf::from("/dev/shm"), PathBuf::from);
+        Self::from_environment_under(&parent)
+    }
+
     /// Removes the program's directory when the test process exits. A program
     /// that a static holds is never dropped, so its `Drop` would not run.
     pub fn remove_at_exit(&self) {
