@@ -116,7 +116,7 @@ sweep() {
     for sweep_lock in "$base"/firn-tests-root.??????; do
         [ -f "$sweep_lock" ] || continue
         (
-            true
+            flock -n 9 || exit 0
             reap_processes "$sweep_lock.d" ""
             remove_root "$sweep_lock.d"
             rm -f "$sweep_lock"
