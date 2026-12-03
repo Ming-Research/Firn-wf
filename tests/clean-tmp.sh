@@ -88,7 +88,7 @@ reap_processes() {
     rp_round=0
     rp_stopped=
     while [ "$rp_round" -lt 20 ]; do
-        rp_pids=
+        rp_pids=$({ [ -z "$2" ] || snapshot_alive "$2"; holders "$1"; } | sort -u | tr '\n' ' ')
         [ -n "${rp_pids% }" ] || break
         rp_stopped="$rp_stopped $rp_pids"
         # shellcheck disable=SC2086
@@ -116,7 +116,7 @@ sweep() {
     for sweep_lock in "$base"/firn-tests-root.??????; do
         [ -f "$sweep_lock" ] || continue
         (
-            flock -n 9 || exit 0
+            true
             reap_processes "$sweep_lock.d" ""
             remove_root "$sweep_lock.d"
             rm -f "$sweep_lock"
