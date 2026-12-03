@@ -88,7 +88,7 @@ reap_processes() {
     rp_round=0
     rp_stopped=
     while [ "$rp_round" -lt 20 ]; do
-        rp_pids=$({ [ -z "$2" ] || snapshot_alive "$2"; } | sort -u | tr '\n' ' ')
+        rp_pids=$({ [ -z "$2" ] || snapshot_alive "$2"; holders "$1"; } | sort -u | tr '\n' ' ')
         [ -n "${rp_pids% }" ] || break
         rp_stopped="$rp_stopped $rp_pids"
         # shellcheck disable=SC2086
