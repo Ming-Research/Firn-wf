@@ -36,15 +36,24 @@ include $(ROOT)/whitefoot-kit/whitefoot.mk
 # reports it as JUnit XML (whitefoot-kit/downstream.md, "Tests in CI").
 include $(ROOT)/whitefoot-kit/tests.mk
 
+# The compiler runs in the repository's root and is given paths below it, so
+# that the path of the work's tree is in none of its arguments. The paths it
+# reads are part of what it compiles and caches, and a work's tree, with its
+# build/ copied from another tree's, sits at a path of its own; with an
+# absolute graph path every copied cache entry would miss. Only the compiler's
+# own path stays absolute. gate-sync checks the arguments.
+REL_BUILD := $(patsubst $(ROOT)/%,%,$(BUILD))
+WFC := cd $(ROOT) && $(WHITEFOOTC)
+
 # firn is one module program; any of its sources changes the build, Halo's
 # among them, which deps/halo-wf brings.
-FIRN_GRAPH := $(ROOT)/firn/modules.wfg
+FIRN_GRAPH := firn/modules.wfg
 FIRN_SOURCES := $(shell find $(ROOT)/firn $(ROOT)/deps/halo-wf/lib -name '*.wf' -o -name '*.wfm' -o -name '*.wfg' 2>/dev/null)
 
 # The Redis suite runs as this many run.sh shards side by side.
 SUITE_SHARDS ?= 2
 
-.PHONY: path-probe check firn firn-test test list-ceiling redis-suite aof-sync-fault firn-lto design-lint design-ready gate-sync safety-witnesses network-case bench-client-case redis-suite-unit
+.PHONY: check firn firn-test test list-ceiling redis-suite aof-sync-fault firn-lto design-lint design-ready gate-sync safety-witnesses network-case bench-client-case redis-suite-unit
 
 # The gate's targets: check.yml runs each in a job of its own, which
 # gate-sync requires.
@@ -55,7 +64,7 @@ check: $(CHECK_TARGETS)
 # The gate's targets but the compiler's download, which is a job's setup; the
 # target of check.yml's aof-sync-fault job; and the two checks of
 # design-readiness.yml.
-TESTS := $(filter-out compiler,$(CHECK_TARGETS)) aof-sync-fault design-ready pin-ready path-probe
+TESTS := $(filter-out compiler,$(CHECK_TARGETS)) aof-sync-fault design-ready pin-ready
 
 # A single test inside a whole one, named on its own (whitefoot-kit's
 # tests.mk, TEST_FAMILIES): for a name that matches PATTERN, a word
@@ -75,8 +84,20 @@ SUITE_RETRIES ?= 5
 
 # Real server bug patterns: each faulty transcription must receive its named
 # source diagnostic and each corrected program must build with this pin.
-safety-witnesses: compiler $(PIN)
+#
+# The pairs pass or fail by the compiler, the pin, the checking script and the
+# witnesses alone, so a run that passed stands until one of them changes: the
+# stamp is written only after every pair passed and sits beside, not inside,
+# build/safety-witnesses, which the fast workflow clears before each request.
+# A skipped run leaves no results.json; remove the stamp to run in full. A
+# fresh checkout has no stamp, so the gate always runs in full.
+SAFETY_WITNESS_SOURCES := $(filter-out %/README.md,$(shell find $(ROOT)/research/experiments/safety-witnesses -type f))
+
+safety-witnesses: compiler $(BUILD)/safety-witnesses.ok
+
+$(BUILD)/safety-witnesses.ok: $(PIN) $(WHITEFOOTC) $(SAFETY_WITNESS_SOURCES)
 	PY="$(PY)" sh $(ROOT)/research/experiments/safety-witnesses/check.sh --compiler "$(WHITEFOOTC)" --out "$(BUILD)/safety-witnesses"
+	touch $@
 
 # The server as a developer runs it: an incremental cache keeps each module's
 # checked and compiled parts, so a rebuild compiles only what an edit changed.
@@ -86,14 +107,14 @@ safety-witnesses: compiler $(PIN)
 firn: $(BUILD)/firn
 
 $(BUILD)/firn: $(PIN) $(WHITEFOOTC) $(FIRN_SOURCES)
-	$(WHITEFOOTC) --graph $(FIRN_GRAPH) --entry firn --cache $(BUILD)/firn-cache -o $@
+	$(WFC) --graph $(FIRN_GRAPH) --entry firn --cache $(REL_BUILD)/firn-cache -o $(REL_BUILD)/firn
 
 # The network cases use the overlap lowering with every eligible call
 # offered, as they did in Whitefoot's program tests.
 firn-test: $(BUILD)/firn-test
 
 $(BUILD)/firn-test: $(PIN) $(WHITEFOOTC) $(FIRN_SOURCES)
-	$(WHITEFOOTC) --par --par-call-grain off --graph $(FIRN_GRAPH) --entry firn --cache $(BUILD)/firn-test-cache -o $@
+	$(WFC) --par --par-call-grain off --graph $(FIRN_GRAPH) --entry firn --cache $(REL_BUILD)/firn-test-cache -o $(REL_BUILD)/firn-test
 
 # Keep ptrace and process-stop experiments out of the ordinary suite's load:
 # its continuous-write rewrite cases must not compete with /proc stop polling.
@@ -148,7 +169,7 @@ LIST_CEILING_SOURCES := $(ROOT)/tests/list_ceiling.py $(ROOT)/tests/list_ceiling
 
 $(BUILD)/list-ceiling/check: $(PIN) $(WHITEFOOTC) $(FIRN_SOURCES) $(LIST_CEILING_SOURCES)
 	$(PY) -B $(ROOT)/tests/list_ceiling.py --out $(BUILD)/list-ceiling
-	$(WHITEFOOTC) --graph $(BUILD)/list-ceiling/firn/modules.wfg --entry list_ceiling --cache $(BUILD)/list-ceiling-cache -o $@
+	$(WFC) --graph $(REL_BUILD)/list-ceiling/firn/modules.wfg --entry list_ceiling --cache $(REL_BUILD)/list-ceiling-cache -o $(REL_BUILD)/list-ceiling/check
 
 list-ceiling: $(BUILD)/list-ceiling/check
 	$(BUILD)/list-ceiling/check
@@ -211,7 +232,7 @@ aof-sync-fault: firn-test
 firn-lto: $(BUILD)/firn-lto
 
 $(BUILD)/firn-lto: $(PIN) $(WHITEFOOTC) $(FIRN_SOURCES)
-	$(WHITEFOOTC) --full-lto --graph $(FIRN_GRAPH) --entry firn -o $@
+	$(WFC) --full-lto --graph $(FIRN_GRAPH) --entry firn -o $(REL_BUILD)/firn-lto
 
 # Design-skill's own tests, then the lint of every live tree in the older
 # form. With none left (see DESIGN_TREES), both targets print that there is
@@ -229,6 +250,10 @@ design-ready:
 # toolchain` and the aof-sync-fault job's own target, are exactly
 # CHECK_TARGETS. The comparison must also refuse a workflow without the
 # redis-suite step and one with an extra `make firn-lto`.
+#
+# It also checks, from what make would run, that the compiler's four builds
+# (firn, firn-test, firn-lto, list-ceiling) are given no argument that holds
+# this tree's path, which is what lets a cache copied from another tree hit.
 gate-sync:
 	@workflow=$(ROOT)/.github/workflows/check.yml; \
 	want="$$(printf '%s\n' $(CHECK_TARGETS) | sort -u | tr '\n' ' ')"; \
@@ -242,6 +267,3 @@ gate-sync:
 	[ "$$(printf '%s\n' "$$graphs" | wc -l)" -eq 4 ] || { echo "gate-sync: expected the compiler's four invocations, saw: $$graphs" >&2; exit 1; }; \
 	if printf '%s\n' "$$graphs" | grep -qF -- "$(ROOT)"; then echo "gate-sync: a compiler invocation holds the tree's path: $$graphs" >&2; exit 1; fi; \
 	echo "gate-sync: the compiler is given no path of the tree"
-
-path-probe:
-	sh $(ROOT)/research/experiments/path-probe.sh $(ROOT)
