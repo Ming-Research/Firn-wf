@@ -99,6 +99,10 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
 }
 
 static NEXT_EXECUTION: AtomicU64 = AtomicU64::new(0);
+
+/// Directories of programs that a static holds, removed when the process exits.
+static EXIT_DIRECTORIES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static EXIT_HOOK: std::sync::Once = std::sync::Once::new();
 static LEASED_PORTS: OnceLock<Mutex<HashSet<u16>>> = OnceLock::new();
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -284,6 +288,36 @@ impl CompiledProgram {
             directory,
             executable,
         }
+    }
+
+    /// The program `FIRN` names, run in a fresh directory in memory, for a case
+    /// whose files must not wait behind a disk. The directory lies in the root
+    /// in `/dev/shm` that `tests/clean-tmp.sh` makes for the run and names in
+    /// `FIRN_TESTS_SHM`, so that it is removed even when the run is stopped;
+    /// a case that runs without the script uses `/dev/shm` itself.
+    pub fn from_environment_in_memory() -> Self {
+        let parent = std::env::var_os("FIRN_TESTS_SHM")
+            .filter(|path| !path.is_empty())
+            .map_or_else(|| PathBuf::from("/dev/shm"), PathBuf::from);
+        Self::from_environment_under(&parent)
+    }
+
+    /// Removes the program's directory when the test process exits. A program
+    /// that a static holds is never dropped, so its `Drop` would not run.
+    pub fn remove_at_exit(&self) {
+        unsafe extern "C" {
+            fn atexit(callback: extern "C" fn()) -> i32;
+        }
+        extern "C" fn remove_directories() {
+            for directory in locked(&EXIT_DIRECTORIES).drain(..) {
+                let _ = std::fs::remove_dir_all(directory);
+            }
+        }
+        locked(&EXIT_DIRECTORIES).push(self.directory.clone());
+        EXIT_HOOK.call_once(|| {
+            // SAFETY: the callback only removes directories and is registered once.
+            assert_eq!(unsafe { atexit(remove_directories) }, 0, "register the exit hook");
+        });
     }
 
     /// The directory the program runs in, where a file it names relative to

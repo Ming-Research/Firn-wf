@@ -118,11 +118,16 @@ fn resp(arguments: &[&str]) -> Vec<u8> {
 
 /// firn, the Redis-compatible server supplied through `FIRN`, shared by every
 /// case that runs it; each case names its own append-only file, so the shared
-/// working directory holds no state one case leaves for another.
+/// working directory holds no state one case leaves for another. A static is
+/// never dropped, so the directory is removed when the process exits.
 #[cfg(target_os = "linux")]
 fn firn() -> &'static CompiledProgram {
     static PROGRAM: std::sync::OnceLock<CompiledProgram> = std::sync::OnceLock::new();
-    PROGRAM.get_or_init(CompiledProgram::from_environment)
+    PROGRAM.get_or_init(|| {
+        let program = CompiledProgram::from_environment();
+        program.remove_at_exit();
+        program
+    })
 }
 
 /// Reads one reply line through its CR LF.
