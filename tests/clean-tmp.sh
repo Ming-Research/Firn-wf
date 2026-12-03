@@ -277,7 +277,12 @@ self_test() {
     cd / || exit 2
     sleep 300 &
     bystander=$!
-    trap 'kill "$bystander" 2>/dev/null; rm -rf "$sandbox" "$sandbox.link" "$sandbox.leftover-pid"' EXIT
+    # The in-memory base of every run of the self-test lies beside the sandbox,
+    # so that no case touches the host's /dev/shm.
+    mkdir "$sandbox.shm" || exit 2
+    FIRN_TESTS_SHM_BASE=$sandbox.shm
+    export FIRN_TESTS_SHM_BASE
+    trap 'kill "$bystander" 2>/dev/null; rm -rf "$sandbox" "$sandbox.shm" "$sandbox.link" "$sandbox.leftover-pid"' EXIT
 
     check_name="a file left in the root fails the run, which lists it and leaves nothing"
     out=$(TMPDIR=$sandbox sh "$script" sh -c 'echo x > "$TMPDIR/left-over"' 2>&1)
@@ -303,6 +308,7 @@ self_test() {
 
     check_name="SIGTERM stops a writer in a process group of its own and removes the root"
     TMPDIR=$sandbox sh "$script" sh -c '
+        test -d "$FIRN_TESTS_SHM" && echo x > "$FIRN_TESTS_SHM/state"
         setsid sh -c "echo \$\$ > \"\$TMPDIR/writer\"; cd \"\$TMPDIR\"; while :; do echo x >> data; sleep 0.05; done" &
         wait' > /dev/null 2>&1 &
     wrapper=$!
@@ -314,6 +320,7 @@ self_test() {
     require test "$rc" -ne 0
     require test -n "$writer"
     require empty_directory "$sandbox"
+    require empty_directory "$sandbox.shm"
     if alive "$writer"; then ok=false; kill -KILL "$writer" 2>/dev/null; fi
     report
 
@@ -338,6 +345,8 @@ self_test() {
     holder=$!
     mkdir "$sandbox/firn-tests-root.LIVE01.d" "$sandbox/other.d"
     echo x > "$sandbox/firn-tests-root.LIVE01.d/kept"
+    mkdir "$sandbox.shm/firn-tests-root.LIVE01.d" "$sandbox.shm/other.d"
+    echo x > "$sandbox.shm/firn-tests-root.LIVE01.d/kept"
     : > "$sandbox/firn-tests-rootX"
     wait_n=0
     while flock -n "$sandbox/firn-tests-root.LIVE01" true && [ "$wait_n" -lt 50 ]; do
@@ -351,11 +360,14 @@ self_test() {
     require test -f "$sandbox/firn-tests-root.LIVE01"
     require test -d "$sandbox/other.d"
     require test -f "$sandbox/firn-tests-rootX"
+    require test -f "$sandbox.shm/firn-tests-root.LIVE01.d/kept"
+    require test -d "$sandbox.shm/other.d"
     require alive "$holder"
     report
     kill "$holder" 2>/dev/null
     wait "$holder" 2>/dev/null
-    rm -rf "$sandbox/firn-tests-root.LIVE01" "$sandbox/firn-tests-root.LIVE01.d" "$sandbox/other.d" "$sandbox/firn-tests-rootX"
+    rm -rf "$sandbox/firn-tests-root.LIVE01" "$sandbox/firn-tests-root.LIVE01.d" "$sandbox/other.d" "$sandbox/firn-tests-rootX" \
+        "$sandbox.shm/firn-tests-root.LIVE01.d" "$sandbox.shm/other.d"
 
     check_name="a process still running when the command ends fails the run and is stopped"
     leftover_file=$sandbox.leftover-pid
@@ -380,6 +392,37 @@ self_test() {
     ln -s "$sandbox" "$sandbox.link"
     dead_run_found_through LINK01 "$sandbox.link"
     rm -f "$sandbox.link"
+    report
+
+    check_name="the command gets an in-memory root of its own, which must be empty when it ends"
+    TMPDIR=$sandbox sh "$script" sh -c 'test -d "$FIRN_TESTS_SHM"' > /dev/null 2>&1
+    rc=$?
+    require test "$rc" -eq 0
+    require empty_directory "$sandbox"
+    require empty_directory "$sandbox.shm"
+    out=$(TMPDIR=$sandbox sh "$script" sh -c 'test -d "$FIRN_TESTS_SHM" && echo x > "$FIRN_TESTS_SHM/left-in-memory"' 2>&1)
+    rc=$?
+    require test "$rc" -ne 0
+    require contains "$out" left-in-memory
+    require empty_directory "$sandbox"
+    require empty_directory "$sandbox.shm"
+    report
+
+    check_name="the next run removes the in-memory root of a dead run and stops the writer in it"
+    : > "$sandbox/firn-tests-root.DEAD02"
+    mkdir "$sandbox/firn-tests-root.DEAD02.d" "$sandbox.shm/firn-tests-root.DEAD02.d"
+    (
+        cd "$sandbox.shm/firn-tests-root.DEAD02.d" || exit 1
+        setsid sh -c 'echo $$ > "$1"; while :; do echo x >> data; sleep 0.05; done' sh "$sandbox/dead-writer" > /dev/null 2>&1 &
+    )
+    wait_for_file "$sandbox" dead-writer
+    dead_writer=$(cat "$sandbox/dead-writer" 2>/dev/null)
+    TMPDIR=$sandbox sh "$script" true > /dev/null 2>&1
+    rm -f "$sandbox/dead-writer"
+    require test -n "$dead_writer"
+    require empty_directory "$sandbox"
+    require empty_directory "$sandbox.shm"
+    if alive "$dead_writer"; then ok=false; kill -KILL "$dead_writer" 2>/dev/null; fi
     report
 
     check_name="a process that belongs to no run survives every case"
