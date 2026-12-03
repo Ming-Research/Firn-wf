@@ -250,6 +250,25 @@ contains() {
     case $1 in *"$2"*) return 0 ;; *) return 1 ;; esac
 }
 
+# Makes the root of a dead run named firn-tests-root.$1 in the sandbox, with a
+# writer under it in a process group of its own, and runs the script with
+# TMPDIR=$2. Leaves in dead_writer the writer's pid for the case to check.
+dead_run_found_through() {
+    : > "$sandbox/firn-tests-root.$1"
+    mkdir "$sandbox/firn-tests-root.$1.d"
+    (
+        cd "$sandbox/firn-tests-root.$1.d" || exit 1
+        setsid sh -c 'echo $$ > ../dead-writer; while :; do echo x >> data; sleep 0.05; done' > /dev/null 2>&1 &
+    )
+    wait_for_file "$sandbox" dead-writer
+    dead_writer=$(cat "$sandbox/dead-writer" 2>/dev/null)
+    TMPDIR=$2 sh "$script" true > /dev/null 2>&1
+    rm -f "$sandbox/dead-writer"
+    require test -n "$dead_writer"
+    require empty_directory "$sandbox"
+    if alive "$dead_writer"; then ok=false; kill -KILL "$dead_writer" 2>/dev/null; fi
+}
+
 self_test() {
     script=$0
     case $script in /*) ;; *) script=$PWD/$script ;; esac
@@ -258,7 +277,7 @@ self_test() {
     cd / || exit 2
     sleep 300 &
     bystander=$!
-    trap 'kill "$bystander" 2>/dev/null; rm -rf "$sandbox"' EXIT
+    trap 'kill "$bystander" 2>/dev/null; rm -rf "$sandbox" "$sandbox.link" "$sandbox.leftover-pid"' EXIT
 
     check_name="a file left in the root fails the run, which lists it and leaves nothing"
     out=$(TMPDIR=$sandbox sh "$script" sh -c 'echo x > "$TMPDIR/left-over"' 2>&1)
@@ -336,6 +355,31 @@ self_test() {
     report
     kill "$holder" 2>/dev/null
     wait "$holder" 2>/dev/null
+
+    check_name="a process still running when the command ends fails the run and is stopped"
+    leftover_file=$sandbox.leftover-pid
+    TMPDIR=$sandbox LEFTOVER_PID_FILE=$leftover_file sh "$script" sh -c '
+        setsid sh -c "cd \"\$TMPDIR\" && echo \$\$ > \"\$LEFTOVER_PID_FILE\"; while :; do echo x >> data; sleep 0.05; done" > /dev/null 2>&1 &
+        n=0
+        while [ ! -s "$LEFTOVER_PID_FILE" ] && [ "$n" -lt 100 ]; do n=$((n + 1)); sleep 0.05; done' > /dev/null 2>&1
+    rc=$?
+    leftover=$(cat "$leftover_file" 2>/dev/null)
+    rm -f "$leftover_file"
+    require test "$rc" -ne 0
+    require test -n "$leftover"
+    require empty_directory "$sandbox"
+    if alive "$leftover"; then ok=false; kill -KILL "$leftover" 2>/dev/null; fi
+    report
+
+    check_name="a root is found through a TMPDIR that ends in a slash"
+    dead_run_found_through SLASH1 "$sandbox/"
+    report
+
+    check_name="a root is found through a TMPDIR that is a symbolic link"
+    ln -s "$sandbox" "$sandbox.link"
+    dead_run_found_through LINK01 "$sandbox.link"
+    rm -f "$sandbox.link"
+    report
 
     check_name="a process that belongs to no run survives every case"
     require alive "$bystander"
