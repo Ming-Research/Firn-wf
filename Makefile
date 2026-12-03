@@ -44,7 +44,7 @@ FIRN_SOURCES := $(shell find $(ROOT)/firn $(ROOT)/deps/halo-wf/lib -name '*.wf' 
 # The Redis suite runs as this many run.sh shards side by side.
 SUITE_SHARDS ?= 2
 
-.PHONY: check firn firn-test test list-ceiling redis-suite aof-sync-fault firn-lto design-lint design-ready gate-sync safety-witnesses network-case bench-client-case redis-suite-unit
+.PHONY: path-probe check firn firn-test test list-ceiling redis-suite aof-sync-fault firn-lto design-lint design-ready gate-sync safety-witnesses network-case bench-client-case redis-suite-unit
 
 # The gate's targets: check.yml runs each in a job of its own, which
 # gate-sync requires.
@@ -55,7 +55,7 @@ check: $(CHECK_TARGETS)
 # The gate's targets but the compiler's download, which is a job's setup; the
 # target of check.yml's aof-sync-fault job; and the two checks of
 # design-readiness.yml.
-TESTS := $(filter-out compiler,$(CHECK_TARGETS)) aof-sync-fault design-ready pin-ready
+TESTS := $(filter-out compiler,$(CHECK_TARGETS)) aof-sync-fault design-ready pin-ready path-probe
 
 # A single test inside a whole one, named on its own (whitefoot-kit's
 # tests.mk, TEST_FAMILIES): for a name that matches PATTERN, a word
@@ -238,3 +238,10 @@ gate-sync:
 		&& [ "$$({ cat $$workflow; echo '        run: make firn-lto'; } | runs)" != "$$want" ] \
 		|| { echo "gate-sync: the comparison accepted a changed workflow" >&2; exit 1; }; \
 	echo "gate-sync: check.yml runs every target of make check: $$want"
+	@graphs="$$($(MAKE) --no-print-directory -n -W $(ROOT)/firn/modules.wfg -o $(WHITEFOOTC) -o $(PIN) firn firn-test firn-lto list-ceiling | sed -n 's/.* --graph //p')"; \
+	[ "$$(printf '%s\n' "$$graphs" | wc -l)" -eq 4 ] || { echo "gate-sync: expected the compiler's four invocations, saw: $$graphs" >&2; exit 1; }; \
+	if printf '%s\n' "$$graphs" | grep -qF -- "$(ROOT)"; then echo "gate-sync: a compiler invocation holds the tree's path: $$graphs" >&2; exit 1; fi; \
+	echo "gate-sync: the compiler is given no path of the tree"
+
+path-probe:
+	sh $(ROOT)/research/experiments/path-probe.sh $(ROOT)
