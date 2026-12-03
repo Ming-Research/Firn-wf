@@ -286,6 +286,16 @@ fn start_firn(program: &CompiledProgram, native: bool) -> (ProgramChild, TcpStre
     (child, client)
 }
 
+/// A file under the host temporary directory that a case removes when it
+/// ends, a panic included, so that the run leaves nothing there.
+struct RemovedOnDrop(PathBuf);
+
+impl Drop for RemovedOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Redis 7.2.16 through the failure, then watched staying refused while
 /// idle once the device heals.
 fn redis_failure(device: &Device) -> Failure {
@@ -293,6 +303,7 @@ fn redis_failure(device: &Device) -> Failure {
     let directory = device.mount.join(format!("redis-{}", std::process::id()));
     std::fs::create_dir(&directory).unwrap();
     let log = std::env::temp_dir().join(format!("firn-sync-fault-redis-{}.log", std::process::id()));
+    let _log_removed = RemovedOnDrop(log.clone());
     let (child, mut client) = start_redis(&binary, &directory, &log);
     let failure = fail(device, &mut client);
     eprintln!("redis 7.2.16: the write during the failure was {}", branch(&failure.during));
@@ -729,6 +740,7 @@ fn redis_page_end(device: &Device) -> PageEnd {
     let directory = device.mount.join(format!("redis-page-end-{}", std::process::id()));
     std::fs::create_dir(&directory).unwrap();
     let log = std::env::temp_dir().join(format!("firn-sync-fault-redis-page-end-{}.log", std::process::id()));
+    let _log_removed = RemovedOnDrop(log.clone());
     let incremental = aof_incremental_path(&directory, "sync.aof");
     let (child, mut client) = start_redis(&binary, &directory, &log);
     let (during, layout, pad) = fail_at_page_end(device, &mut client, &incremental, server);
@@ -1175,6 +1187,12 @@ impl RewriteServer {
     }
 }
 
+impl Drop for RewriteServer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.log);
+    }
+}
+
 fn rewrite_signal(pid: u32, signal: &str) {
     let output = support::run_command(support::command("/bin/kill")
         .arg(signal).arg(pid.to_string()));
@@ -1310,7 +1328,10 @@ impl RewriteTrace {
 }
 
 impl Drop for RewriteTrace {
-    fn drop(&mut self) { let _ = self.cleanup(); }
+    fn drop(&mut self) {
+        let _ = self.cleanup();
+        let _ = std::fs::remove_file(&self.log);
+    }
 }
 
 /// Expected values are built from acknowledged client commands, never by
