@@ -355,6 +355,7 @@ self_test() {
     report
     kill "$holder" 2>/dev/null
     wait "$holder" 2>/dev/null
+    rm -rf "$sandbox/firn-tests-root.LIVE01" "$sandbox/firn-tests-root.LIVE01.d" "$sandbox/other.d" "$sandbox/firn-tests-rootX"
 
     check_name="a process still running when the command ends fails the run and is stopped"
     leftover_file=$sandbox.leftover-pid
