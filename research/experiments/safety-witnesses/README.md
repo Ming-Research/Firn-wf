@@ -127,7 +127,13 @@ make safety-witnesses
 ```
 
 The Makefile uses `WHITEFOOTC` from `whitefoot-kit/whitefoot.mk` and depends on
-the pin. The `safety-witnesses` job in `check.yml` is part of `make check`'s
+the pin, the compiler and every file of this directory but this README. A
+passing run writes `build/safety-witnesses.ok`; while none of those has changed
+since, `make safety-witnesses` skips the run, leaving no `results.json` and no
+per-pair output. A failing run writes no stamp, and a fresh checkout has none,
+so the gate always runs every pair. Remove the stamp to run in full.
+
+The `safety-witnesses` job in `check.yml` is part of `make check`'s
 target set, checked by `make gate-sync`. No Whitefoot pin or submodule is
 moved by this experiment.
 
