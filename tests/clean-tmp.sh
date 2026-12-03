@@ -5,21 +5,33 @@
 #   clean-tmp.sh --self-test
 #
 # Every file a test or a program under test makes through the host's temporary
-# directory lies under the root. When the command ends, the run fails if
-# anything is left in the root, and the root is removed either way. On SIGINT,
-# SIGTERM or SIGHUP the command gets a few seconds to end itself, and then the
-# processes known to belong to this run are stopped before the root is removed.
-# A run that SIGKILL ends leaves its root for the next run, which removes the
-# root of every run whose lock nobody holds.
+# directory lies under the root. A case that must keep its files in memory
+# makes them under a second private root in /dev/shm, which the command finds
+# in FIRN_TESTS_SHM (FIRN_TESTS_SHM_BASE names another directory for /dev/shm);
+# it is the same root in every rule below, and has the lock's name. When the
+# command ends, the run fails if anything is left in a root, and the roots are
+# removed either way. On SIGINT, SIGTERM or SIGHUP the command gets a few
+# seconds to end itself, and then the processes known to belong to this run are
+# stopped before the roots are removed. A run that SIGKILL ends leaves its
+# roots for the next run, which removes the roots of every run whose lock
+# nobody holds.
 #
 # A process is known to belong to a run in two ways only: it descended from the
 # command while the command still ran (recorded with its start time, so that a
 # number a later process has taken is not matched), or its working directory,
-# executable or an open file lies under the run's root, a path made unique by
-# mktemp. A process is never found by the command's number after the command
+# executable or an open file lies under a root of the run, a path made unique
+# by mktemp. A process is never found by the command's number after the command
 # ended, by name, by session or by process group.
 #
 # Needs Linux: /proc, flock and setsid.
+
+unset CDPATH
+
+# Prints the resolved path of the directory $1, the form in which /proc names
+# the files of a process, or fails if there is no such directory.
+canonical_directory() {
+    cd -- "$1" 2>/dev/null && pwd -P
+}
 
 # Prints "pid start" for the process $1 and each of its descendants, in any
 # process group.
@@ -81,14 +93,19 @@ holders() {
         END { for (pid in seen) print pid }'
 }
 
-# Ends the processes that belong to the run whose root is $1: those of the
-# snapshot file $2, if one is given, and those that hold the root. Prints them
-# and returns 1 if there were any.
+# Ends the processes that belong to a run: those of the snapshot file $1, if one
+# is given, and those that hold one of the roots $2... Prints them and returns
+# 1 if there were any.
 reap_processes() {
+    rp_snapshot=$1
+    shift
     rp_round=0
     rp_stopped=
     while [ "$rp_round" -lt 20 ]; do
-        rp_pids=$({ [ -z "$2" ] || snapshot_alive "$2"; holders "$1"; } | sort -u | tr '\n' ' ')
+        rp_pids=$({
+            [ -z "$rp_snapshot" ] || snapshot_alive "$rp_snapshot"
+            for rp_root in "$@"; do holders "$rp_root"; done
+        } | sort -u | tr '\n' ' ')
         [ -n "${rp_pids% }" ] || break
         rp_stopped="$rp_stopped $rp_pids"
         # shellcheck disable=SC2086
@@ -111,32 +128,36 @@ remove_root() {
     return 1
 }
 
-# Removes the root of each run whose lock nobody holds.
+# Removes the roots of each run whose lock nobody holds.
 sweep() {
     for sweep_lock in "$base"/firn-tests-root.??????; do
         [ -f "$sweep_lock" ] || continue
         (
             flock -n 9 || exit 0
-            reap_processes "$sweep_lock.d" ""
+            sweep_shm=
+            [ -z "$shm_base" ] || sweep_shm=$shm_base/${sweep_lock##*/}.d
+            reap_processes "" "$sweep_lock.d" ${sweep_shm:+"$sweep_shm"}
             remove_root "$sweep_lock.d"
+            [ -z "$sweep_shm" ] || remove_root "$sweep_shm"
             rm -f "$sweep_lock"
         ) 9<"$sweep_lock"
     done
 }
 
-# Ends the run: stops the processes that are its own, requires the root to be
-# empty, removes the root. $1 is the snapshot file of the command, or empty.
+# Ends the run: stops the processes that are its own, requires the roots to be
+# empty, removes them. $1 is the snapshot file of the command, or empty.
 # Returns 1 if the run left a process or a file behind.
 finish() {
     finish_status=0
-    reap_processes "$root" "$1" || finish_status=1
-    left=$(find "$root" -mindepth 1 -maxdepth 2 2>/dev/null | head -n 50)
+    reap_processes "$1" "$root" ${shm_root:+"$shm_root"} || finish_status=1
+    left=$(find "$root" ${shm_root:+"$shm_root"} -mindepth 1 -maxdepth 2 2>/dev/null | head -n 50)
     if [ -n "$left" ]; then
-        echo "clean-tmp: the run left these under its temporary root $root:" >&2
+        echo "clean-tmp: the run left these under its temporary root $root${shm_root:+ and $shm_root}:" >&2
         echo "$left" >&2
         finish_status=1
     fi
     remove_root "$root" || finish_status=1
+    [ -z "$shm_root" ] || remove_root "$shm_root" || finish_status=1
     rm -f "$lock"
     return "$finish_status"
 }
@@ -167,7 +188,10 @@ run() {
     [ -d /proc/self ] || { echo "clean-tmp: needs Linux's /proc" >&2; exit 2; }
     command -v flock > /dev/null && command -v setsid > /dev/null \
         || { echo "clean-tmp: needs flock and setsid" >&2; exit 2; }
-    base=${TMPDIR:-/tmp}
+    # /proc names a file by its resolved path, which the roots must match.
+    base=$(canonical_directory "${TMPDIR:-/tmp}") \
+        || { echo "clean-tmp: cannot enter the temporary directory ${TMPDIR:-/tmp}" >&2; exit 2; }
+    shm_base=$(canonical_directory "${FIRN_TESTS_SHM_BASE-/dev/shm}") && [ -w "$shm_base" ] || shm_base=
     sweep
     attempt=0
     while :; do
@@ -176,7 +200,15 @@ run() {
         # A sweep may take a lock of a run that has not locked it yet, and
         # remove it: then the run starts over.
         if flock -n 9 && [ -e "$lock" ]; then
-            break
+            if [ -z "$shm_base" ]; then
+                shm_root=
+                break
+            fi
+            # The in-memory root has the lock's name, so that the next run finds
+            # it from the lock. A name taken there is another run's: start over.
+            shm_root=$shm_base/${lock##*/}.d
+            mkdir "$shm_root" 2>/dev/null && break
+            rm -f "$lock"
         fi
         attempt=$((attempt + 1))
         [ "$attempt" -lt 20 ] || { echo "clean-tmp: cannot take a lock under $base" >&2; exit 2; }
@@ -187,7 +219,7 @@ run() {
     # setsid gives the command a process group of its own, which a stop signal
     # reaches whole. The lock, fd 9, is not passed on: a program under test
     # counts its open files.
-    TMPDIR=$root setsid "$@" 9>&- &
+    TMPDIR=$root FIRN_TESTS_SHM=$shm_root setsid "$@" 9>&- &
     command_pid=$!
     status=0
     wait "$command_pid" || status=$?
