@@ -218,7 +218,7 @@ report() {
 
 # Fails the case unless the arguments, run as a command, succeed.
 require() {
-    "$@" || ok=false
+    "$@" || { ok=false; echo "  required, and not so: $*" >&2; }
 }
 
 empty_directory() {
