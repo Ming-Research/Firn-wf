@@ -201,15 +201,19 @@ run() {
 failures=0
 ok=true
 
-# Reports the case named by $check_name as passed if $ok is still true.
+# Reports the case named by $check_name as passed if $ok is still true, with
+# the seconds since the case before it ended.
 report() {
+    report_now=$(date +%s.%N)
+    report_took=$(awk -v from="$case_start" -v to="$report_now" 'BEGIN { printf "%.1f", to - from }')
     if $ok; then
-        echo "ok: $check_name"
+        echo "ok: $check_name (${report_took} s)"
     else
-        echo "FAILED: $check_name" >&2
+        echo "FAILED: $check_name (${report_took} s)" >&2
         failures=$((failures + 1))
     fi
     ok=true
+    case_start=$report_now
 }
 
 # Fails the case unless the arguments, run as a command, succeed.
@@ -243,6 +247,7 @@ self_test() {
     script=$0
     case $script in /*) ;; *) script=$PWD/$script ;; esac
     sandbox=$(mktemp -d) || exit 2
+    case_start=$(date +%s.%N)
     cd / || exit 2
     sleep 300 &
     bystander=$!
