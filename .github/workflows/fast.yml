@@ -109,10 +109,20 @@ jobs:
       TESTS_SUITE: tests (14900k)
       FAST_STATE_REPO: ${{ github.server_url }}/${{ github.repository }}
     steps:
+      # The runner keeps ci/ from one job to the next. The checkout below
+      # cannot reuse it: there git's index already holds whitefoot-kit, as a
+      # submodule's entry and not as a directory, and `git sparse-checkout
+      # set` then refuses whitefoot-kit. So each job checks out into a
+      # directory made anew, whatever a job before left there; the checkout
+      # and the kit take about a second each.
+      - name: Remove what a job before checked out beside this workflow
+        run: rm -rf ci
+
       # This workflow's own files as main holds them, with the kit: the
       # script that keeps the work's tree, and run-tests.py for the job's end
       # when the tree could not be made. The commit to test goes to the tree.
-      - uses: actions/checkout@v4
+      - id: checkout
+        uses: actions/checkout@v4
         with:
           path: ci
           sparse-checkout: |
@@ -123,6 +133,7 @@ jobs:
       # The results go to the job's own directory, named before anything
       # else, so the job's end can be said even when the tree is not made.
       - name: Check out the kit beside this workflow
+        id: kit
         run: |
           git -C ci submodule update --init --depth 1 whitefoot-kit
           echo "TESTS_JUNIT=$RUNNER_TEMP/test-results/tests (14900k).xml" >> "$GITHUB_ENV"
@@ -296,11 +307,25 @@ jobs:
           cd "$FIRN_SRC"
           whitefoot-kit/ci/run-tests.py --names "$RUNNER_TEMP/names"
 
+      # Without this workflow's files and the kit beside it, run-tests.py is
+      # not there and the job has no results to name its end in: the step
+      # says which checkout failed, and fails.
       - name: Name the job's end in its results
         if: ${{ !cancelled() }}
         env:
           STATUS: ${{ job.status }}
-        run: ci/whitefoot-kit/ci/run-tests.py --end "$STATUS"
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          KIT: ${{ steps.kit.outcome }}
+        run: |
+          if [ "$CHECKOUT" != success ]; then
+            echo "::error::fast: the checkout of this workflow's files into ci/ failed, so no test ran and no results were written; its step's log says why."
+            exit 1
+          fi
+          if [ "$KIT" != success ]; then
+            echo "::error::fast: the checkout of the kit into ci/whitefoot-kit failed, so no test ran and no results were written; its step's log says why."
+            exit 1
+          fi
+          ci/whitefoot-kit/ci/run-tests.py --end "$STATUS"
 
       - name: Let go of the work's tree
         if: always()
