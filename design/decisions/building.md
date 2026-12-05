@@ -9,7 +9,7 @@ firn builds with the published Whitefoot compiler release that `whitefoot.pin` n
 
 ### decision firn-stays-on-the-frozen-whitefoot-release
 `whitefoot.pin` names `wf-fdb30312b4ce`, the release of Whitefoot's tag `pre-spec-redesign`, and firn takes no periodic upgrade of Whitefoot.
-- replaced: periodic upgrades of `whitefoot.pin` to the newest release of Whitefoot's main were on main; the owner changed it, because the specification redesign is made directly on Whitefoot's main and downstream moves once, and the old and new language's differences would mix with the new specification's, so side-by-side comparisons and compile-time experiments could not be made.
+- replaced: periodic upgrading of `whitefoot.pin` to Whitefoot's newest main release was on main; the owner changed it, because the specification redesign is made on Whitefoot's main and downstream moves once, and the old and new language's differences would mix, so comparisons could not be made.
 
 ### decision firn-takes-whitefoot-rules-from-the-kit-submodule
 firn takes the pin's checks, the compiler's download and the rules for upgrading Whitefoot from the shared `whitefoot-kit` submodule, as every project written in Whitefoot does.
