@@ -351,7 +351,7 @@ fn walk_cursor(order: &OrderedMap<Rank, unit, ceiling>, walk: &Walk) -> cursor: 
   if walk^.prune {
     let probe = 0_u64;
     if walk^.reverse {
-      let upto = OrderedSeek::OrderedBelow();
+      let upto = OrderedSeek::OrderedAtMost();
       let found = ordered_map_seek::<Rank, unit, Walk, u64, fn rank_place, ceiling>(map: order, seek: upto, probe: &probe, env: walk);
       return found;
     }
