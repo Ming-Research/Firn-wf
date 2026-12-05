@@ -3,8 +3,10 @@ alias Bytes = pkg::bytes::Bytes;
 alias Client = pkg::protocol::Client;
 alias Entry = pkg::store::Entry;
 alias KeyEnv = pkg::bytes::KeyEnv;
+alias OrderedCursor = std::collections::ordered_map::OrderedCursor;
+alias OrderedDirection = std::collections::ordered_map::OrderedDirection;
 alias OrderedMap = std::collections::ordered_map::OrderedMap;
-alias OrderedNode = std::collections::ordered_map::OrderedNode;
+alias OrderedSeek = std::collections::ordered_map::OrderedSeek;
 alias Rank = pkg::store::Rank;
 alias RankOrder = pkg::store::RankOrder;
 alias Sorted = pkg::store::Sorted;
@@ -21,8 +23,13 @@ alias clear_items = pkg::protocol::clear_items;
 alias expired = pkg::store::expired;
 alias remove_expired = pkg::store::remove_expired;
 alias hash_map_remove = std::collections::hash_map::hash_map_remove;
+alias ordered_map_first = std::collections::ordered_map::ordered_map_first;
+alias ordered_map_last = std::collections::ordered_map::ordered_map_last;
 alias ordered_map_len = std::collections::ordered_map::ordered_map_len;
+alias ordered_map_read = std::collections::ordered_map::ordered_map_read;
 alias ordered_map_remove = std::collections::ordered_map::ordered_map_remove;
+alias ordered_map_seek = std::collections::ordered_map::ordered_map_seek;
+alias ordered_map_step = std::collections::ordered_map::ordered_map_step;
 alias push_item = pkg::protocol::push_item;
 alias push_score = pkg::protocol::push_score;
 alias read_bound = pkg::scores::read_bound;
@@ -55,7 +62,7 @@ const text_range_float: Array<u8, 29> = "ERR min or max is not a float";
 const text_range_lex: Array<u8, 42> = "ERR min or max not valid string range item";
 
 struct Walk {
-  doc "A walk over a sorted set's order, from its lowest rank or, when reverse, from its highest, as Redis 7.0.15 walks a sorted set it encodes as a listpack: ranks before the range's start are passed over, and the first one past it must also lie before the range's end, or the walk takes nothing; offset ranks from there are skipped, then up to limit, any number when unlimited, are taken while each lies before the range's end. The range's start is its lower end and its end the upper, or the reverse when reverse is set. kind 0 walks by position, every rank in range; 1 by score, between min and max, either excluded when its open flag is set; 2 by member, between low and high, whose end flag marks the least string, -, with 1 and the greatest, +, with 2. A taken rank's member is written when act is 0, with its score when 1; it is counted when 2, and a copy of its member and score is kept among the client's prepared keys and scores when 3. While the range's start is sought, prune lets the walk pass over the subtrees wholly before it, which is sound when the start can be found by comparison: by score, and by member when every score is equal. phase is 0 while the start is sought, 1 while skipping and 2 while taking; taken counts the ranks taken and ended stops the walk.";
+  doc "A walk over a sorted set's order, from its lowest rank or, when reverse, from its highest, as Redis 7.0.15 walks a sorted set it encodes as a listpack: ranks before the range's start are passed over, and the first one past it must also lie before the range's end, or the walk takes nothing; offset ranks from there are skipped, then up to limit, any number when unlimited, are taken while each lies before the range's end. The range's start is its lower end and its end the upper, or the reverse when reverse is set. kind 0 walks by position, every rank in range; 1 by score, between min and max, either excluded when its open flag is set; 2 by member, between low and high, whose end flag marks the least string, -, with 1 and the greatest, +, with 2. A taken rank's member is written when act is 0, with its score when 1; it is counted when 2, and a copy of its member and score is kept among the client's prepared keys and scores when 3. While the range's start is sought, prune lets the walk seek the start without visiting the ranks before it, which is sound when the start can be found by comparison: by score, and by member when every score is equal. phase is 0 while the start is sought, 1 while skipping and 2 while taking; taken counts the ranks taken and ended stops the walk.";
   reverse: Bool;
   kind: u64;
   act: u64;
@@ -259,136 +266,123 @@ fn continues(walk: &Walk, rank: &Rank) -> within: Bool reads(walk), reads(rank) 
   return inside;
 }
 
-fn walk_visit(walk: &Walk, client: &Client, rank: &Rank) -> result: unit reads(rank), writes(walk), writes(client) {
-  doc "Takes one rank in the walk's order through its phases, acting on it when it is taken.";
-  if walk^.ended {
-    return unit;
+fn rank_take(env: &Walk, key: &Rank, value: &unit) -> result: Bool reads(key), writes(env) {
+  doc "Takes one rank in the walk's order through its phases and returns whether it is to be written or kept: while the range's start is sought a rank before it is passed over, and the first one past it must also lie before the range's end, or the walk ends; offset ranks are then skipped, and up to limit, any number when unlimited, are taken while each lies before the range's end. A rank counted only, when act is 2, is taken without being acted on.";
+  if env^.ended {
+    return False();
   }
-  if walk^.phase == 0_u64 {
-    let begun = starts(walk: walk, rank: rank);
+  if env^.phase == 0_u64 {
+    let begun = starts(walk: env, rank: key);
     if begun {
     } else {
-      return unit;
+      return False();
     }
-    let inside = continues(walk: walk, rank: rank);
+    let inside = continues(walk: env, rank: key);
     if inside {
     } else {
-      set walk^.ended = True();
-      return unit;
+      set env^.ended = True();
+      return False();
     }
-    set walk^.phase = 1_u64;
+    set env^.phase = 1_u64;
   }
-  if walk^.phase == 1_u64 {
-    if walk^.offset > 0_u64 {
-      set walk^.offset = walk^.offset -wrap 1_u64;
-      return unit;
+  if env^.phase == 1_u64 {
+    if env^.offset > 0_u64 {
+      set env^.offset = env^.offset -wrap 1_u64;
+      return False();
     }
-    set walk^.phase = 2_u64;
+    set env^.phase = 2_u64;
   }
-  if walk^.unlimited {
-  } else if walk^.limit == 0_u64 {
-    set walk^.ended = True();
-    return unit;
+  if env^.unlimited {
+  } else if env^.limit == 0_u64 {
+    set env^.ended = True();
+    return False();
   }
-  let within = continues(walk: walk, rank: rank);
+  let within = continues(walk: env, rank: key);
   if within {
   } else {
-    set walk^.ended = True();
-    return unit;
+    set env^.ended = True();
+    return False();
   }
-  if walk^.unlimited {
+  if env^.unlimited {
   } else {
-    set walk^.limit = walk^.limit -wrap 1_u64;
+    set env^.limit = env^.limit -wrap 1_u64;
   }
-  set walk^.taken = walk^.taken +wrap 1_u64;
-  if walk^.act == 0_u64 {
-    reply_text(client: client, text: &rank^.member.bytes);
-  } else if walk^.act == 1_u64 {
-    reply_pair(client: client);
-    reply_text(client: client, text: &rank^.member.bytes);
-    reply_score(client: client, score: rank^.score);
-  } else if walk^.act == 3_u64 {
-    let member = copy_key(key: &rank^.member);
-    push_item(client: client, item: move member);
-    push_score(client: client, score: rank^.score);
-  }
+  set env^.taken = env^.taken +wrap 1_u64;
+  let acted = env^.act != 2_u64;
+  return acted;
+}
+
+fn rank_member_out(env: &Client, key: &Rank, value: &unit) -> result: unit reads(key), writes(env) {
+  doc "Writes a rank's member as one reply element.";
+  reply_text(client: env, text: &key^.member.bytes);
   return unit;
 }
 
-fn walk_link(link: &Slots<Box<OrderedNode<Rank, unit>>, 1>, walk: &Walk, client: &Client) -> result: unit reads(link), writes(walk), writes(client) {
-  doc "Walks the subtree a link holds, if any.";
-  if walk^.ended {
-    return unit;
-  }
-  if link^.len > 0_u64 {
-    walk_node(node: &link^[0_u64].inner, walk: walk, client: client);
-  }
+fn rank_pair_out(env: &Client, key: &Rank, value: &unit) -> result: unit reads(key), writes(env) {
+  doc "Writes a rank's member and score as one reply pair.";
+  reply_pair(client: env);
+  reply_text(client: env, text: &key^.member.bytes);
+  reply_score(client: env, score: key^.score);
   return unit;
 }
 
-fn walk_node(node: &OrderedNode<Rank, unit>, walk: &Walk, client: &Client) -> result: unit reads(node), writes(walk), writes(client) {
-  doc "Walks a node's subtree in the walk's order, visiting each rank. While the range's start is sought and prune is set, the entries before it are compared without being visited, and the subtrees wholly before it are passed over: in order, those before the subtree that precedes the first entry past the start; in reverse, those after the subtree that follows the last such entry.";
-  let count = node^.entries.len;
-  let seeking = walk^.phase == 0_u64;
-  let pruning = band(seeking, walk^.prune);
+fn rank_keep(env: &Client, key: &Rank, value: &unit) -> result: unit reads(key), writes(env) {
+  doc "Keeps a copy of a rank's member and score among the client's prepared keys and scores.";
+  let member = copy_key(key: &key^.member);
+  push_item(client: env, item: move member);
+  push_score(client: env, score: key^.score);
+  return unit;
+}
+
+fn rank_place(env: &Walk, left: &Rank, right: &u64) -> order: i32 reads(env), reads(left) {
+  doc "Orders a stored rank against the range's start as a seek reads it: 0 for a rank that lies past the start, and otherwise -1 when the walk goes forward, before the start, or 1 when it is reversed, after it. It is monotone in the order of ranks only where the start can be found by comparison, the case in which prune is set.";
+  let begun = starts(walk: env, rank: left);
+  if begun {
+    return 0_i32;
+  }
+  if env^.reverse {
+    return 1_i32;
+  }
+  return -1_i32;
+}
+
+fn walk_cursor(order: &OrderedMap<Rank, unit, ceiling>, walk: &Walk) -> cursor: OrderedCursor reads(order), reads(walk) {
+  doc "The cursor a walk starts from: the first rank past the range's start when prune lets the walk find it by comparison, in reverse the last such rank, and otherwise the order's first rank, or its last in reverse, from which each rank is taken through the phases.";
+  if walk^.prune {
+    let probe = 0_u64;
+    if walk^.reverse {
+      let found = ordered_map_seek::<Rank, unit, Walk, u64, fn rank_place, ceiling>(map: order, seek: OrderedSeek::OrderedAtMost(), probe: &probe, env: walk);
+      return found;
+    }
+    let found = ordered_map_seek::<Rank, unit, Walk, u64, fn rank_place, ceiling>(map: order, seek: OrderedSeek::OrderedAtLeast(), probe: &probe, env: walk);
+    return found;
+  }
   if walk^.reverse {
-    let position = count;
-    if pruning {
-      loop @seek {
-        if position == 0_u64 {
-          break @seek;
-        }
-        let index = position -wrap 1_u64;
-        if index < node^.entries.len {
-          let begun = starts(walk: walk, rank: &node^.entries[index].pair.key);
-          if begun {
-            break @seek;
-          }
-        }
-        set position = index;
-      }
-    }
-    for @entries (step in 0_u64..position) {
-      if walk^.ended {
-        return unit;
-      }
-      let back = position -wrap step;
-      let index = back -wrap 1_u64;
-      if index < node^.entries.len {
-        walk_link(link: &node^.entries[index].after, walk: walk, client: client);
-        walk_visit(walk: walk, client: client, rank: &node^.entries[index].pair.key);
-      }
-    }
-    walk_link(link: &node^.leading, walk: walk, client: client);
-    return unit;
+    let last = ordered_map_last::<Rank, unit, ceiling>(map: order);
+    return last;
   }
-  let first = 0_u64;
-  if pruning {
-    loop @seek {
-      if first >= count {
-        break @seek;
-      }
-      let begun = starts(walk: walk, rank: &node^.entries[first].pair.key);
-      if begun {
-        break @seek;
-      }
-      set first = first +wrap 1_u64;
-    }
+  let first = ordered_map_first::<Rank, unit, ceiling>(map: order);
+  return first;
+}
+
+fn walk_step(order: &OrderedMap<Rank, unit, ceiling>, cursor: &OrderedCursor, walk: &Walk) -> moved: Bool reads(order), reads(walk), writes(cursor) {
+  doc "Moves a walk's cursor to the next rank in the walk's order and reports whether there is one.";
+  if walk^.reverse {
+    let behind = ordered_map_step::<Rank, unit, ceiling>(map: order, cursor: cursor, direction: OrderedDirection::OrderedBackward());
+    return behind;
   }
-  if first == 0_u64 {
-    walk_link(link: &node^.leading, walk: walk, client: client);
-  } else {
-    let previous = first -wrap 1_u64;
-    if previous < node^.entries.len {
-      walk_link(link: &node^.entries[previous].after, walk: walk, client: client);
-    }
-  }
-  for @entries (index in first..count) {
-    if walk^.ended {
-      return unit;
-    }
-    walk_visit(walk: walk, client: client, rank: &node^.entries[index].pair.key);
-    walk_link(link: &node^.entries[index].after, walk: walk, client: client);
+  let ahead = ordered_map_step::<Rank, unit, ceiling>(map: order, cursor: cursor, direction: OrderedDirection::OrderedForward());
+  return ahead;
+}
+
+fn walk_act(order: &OrderedMap<Rank, unit, ceiling>, cursor: &OrderedCursor, client: &Client, act: u64) -> result: unit reads(order), reads(cursor), writes(client) {
+  doc "Acts on the rank under a cursor as act says: its member is written when act is 0, with its score when 1, and a copy of it is kept among the client's prepared keys and scores when 3.";
+  if act == 0_u64 {
+    let written = ordered_map_read::<Rank, unit, Client, unit, fn rank_member_out, ceiling>(map: order, cursor: cursor, env: client);
+  } else if act == 1_u64 {
+    let written = ordered_map_read::<Rank, unit, Client, unit, fn rank_pair_out, ceiling>(map: order, cursor: cursor, env: client);
+  } else if act == 3_u64 {
+    let kept = ordered_map_read::<Rank, unit, Client, unit, fn rank_keep, ceiling>(map: order, cursor: cursor, env: client);
   }
   return unit;
 }
@@ -402,7 +396,29 @@ fn walk_from(order: &OrderedMap<Rank, unit, ceiling>, walk: &Walk, client: &Clie
   set walk^.act = act;
   set walk^.taken = 0_u64;
   set walk^.ended = False();
-  walk_link(link: &order^.root, walk: walk, client: client);
+  let cursor = walk_cursor(order: order, walk: walk);
+  let running = True();
+  loop @ranks {
+    if running {
+    } else {
+      break @ranks;
+    }
+    if walk^.ended {
+      break @ranks;
+    }
+    let seen = ordered_map_read::<Rank, unit, Walk, Bool, fn rank_take, ceiling>(map: order, cursor: &cursor, env: walk);
+    match seen {
+      Ok(value: acted) => {
+        if acted {
+          walk_act(order: order, cursor: &cursor, client: client, act: act);
+        }
+        set running = walk_step(order: order, cursor: &cursor, walk: walk);
+      }
+      Err(error: absent) => {
+        set running = False();
+      }
+    }
+  }
   return walk^.taken;
 }
 

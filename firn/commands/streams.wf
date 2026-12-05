@@ -3,7 +3,9 @@ alias Client = pkg::protocol::Client;
 alias Entry = pkg::store::Entry;
 alias KeyEnv = pkg::bytes::KeyEnv;
 alias Keyspace = pkg::store::Keyspace;
-alias OrderedNode = std::collections::ordered_map::OrderedNode;
+alias OrderedCursor = std::collections::ordered_map::OrderedCursor;
+alias OrderedDirection = std::collections::ordered_map::OrderedDirection;
+alias OrderedSeek = std::collections::ordered_map::OrderedSeek;
 alias Span = pkg::protocol::Span;
 alias StreamId = pkg::store::StreamId;
 alias StreamIdOrder = pkg::store::StreamIdOrder;
@@ -29,9 +31,13 @@ alias log_text = pkg::store::log_text;
 alias log_word = pkg::store::log_word;
 alias name_is = pkg::bytes::name_is;
 alias ordered_map_edit = std::collections::ordered_map::ordered_map_edit;
+alias ordered_map_first = std::collections::ordered_map::ordered_map_first;
 alias ordered_map_lookup = std::collections::ordered_map::ordered_map_lookup;
 alias ordered_map_put = std::collections::ordered_map::ordered_map_put;
+alias ordered_map_read = std::collections::ordered_map::ordered_map_read;
 alias ordered_map_remove = std::collections::ordered_map::ordered_map_remove;
+alias ordered_map_seek = std::collections::ordered_map::ordered_map_seek;
+alias ordered_map_step = std::collections::ordered_map::ordered_map_step;
 alias read_integer = pkg::bytes::read_integer;
 alias remove_expired = pkg::store::remove_expired;
 alias reply_array = pkg::protocol::reply_array;
@@ -234,7 +240,7 @@ struct StreamFind {
 }
 
 struct StreamWalk {
-  doc "A walk over entries in ID order, or reverse order, from the node key bound when bounded: it takes the live entries from low to high, up to limit when limit is not 0, counting them in taken and writing them into the reply when emit; seen is the last ID taken.";
+  doc "A walk over entries in ID order, or reverse order, from the node key bound when bounded: it takes the live entries from low to high, up to limit when limit is not 0, counting them in taken and writing them into the reply when emit; seen is the last ID taken; while a node's entries are scanned, node_taken counts the entries taken from it and span_from up to span_to are their places among the node's entries, from the first taken to the last.";
   low: StreamId;
   high: StreamId;
   bound: StreamId;
@@ -245,6 +251,9 @@ struct StreamWalk {
   ended: Bool;
   emit: Bool;
   seen: StreamId;
+  node_taken: u64;
+  span_from: u64;
+  span_to: u64;
 }
 
 struct StreamAppend {
@@ -697,53 +706,16 @@ fn stream_node_new(id: StreamId, pairs: Box<Slots<Bytes>>) -> node: StreamNode p
   return StreamNode(fields: move fields, items: move items, live: 1_u64, deleted: 0_u64, master: master, body: size);
 }
 
-fn floor_link(link: &Slots<Box<OrderedNode<StreamId, StreamNode>>, 1>, find: &StreamFind) -> result: unit reads(link), writes(find) {
-  doc "Seeks the floor key in the subtree a link holds, if any. The node tree's fields are read directly until the ordered map offers a cursor (wf-std-ordered-map-cursor).";
-  if link^.len > 0_u64 {
-    floor_node(node: &link^[0_u64].inner, find: find);
-  }
-  return unit;
+fn id_place(env: &u64, left: &StreamId, right: &StreamId) -> order: i32 reads(left), reads(right) {
+  doc "Orders a stored node key against a probe ID as streamCompareID does.";
+  let order = id_order(left: StreamId(ms: left^.ms, seq: left^.seq), right: StreamId(ms: right^.ms, seq: right^.seq));
+  return order;
 }
 
-fn floor_node(node: &OrderedNode<StreamId, StreamNode>, find: &StreamFind) -> result: unit reads(node), writes(find) {
-  doc "Seeks, in a node's subtree, the greatest node key at most the target: the last entry at most the target is a candidate, and the subtree after it can hold a greater one; with no such entry, only the leading subtree can. Reads the node tree's fields directly (wf-std-ordered-map-cursor).";
-  let count = node^.entries.len;
-  let below = 0_u64;
-  loop @seek {
-    if below >= count {
-      break @seek;
-    }
-    let order = id_order(left: node^.entries[below].pair.key, right: find^.target);
-    if order > 0_i32 {
-      break @seek;
-    }
-    set below = below +wrap 1_u64;
-  }
-  if below == 0_u64 {
-    floor_link(link: &node^.leading, find: find);
-    return unit;
-  }
-  let index = below -wrap 1_u64;
-  if index < node^.entries.len {
-    set find^.found = True();
-    set find^.key = node^.entries[index].pair.key;
-    floor_link(link: &node^.entries[index].after, find: find);
-  }
-  return unit;
-}
-
-fn head_link(link: &Slots<Box<OrderedNode<StreamId, StreamNode>>, 1>, find: &StreamFind) -> result: unit reads(link), writes(find) {
-  doc "Seeks the least node key in the subtree a link holds, if any. Reads the node tree's fields directly (wf-std-ordered-map-cursor).";
-  if link^.len > 0_u64 {
-    let node = &link^[0_u64].inner;
-    head_link(link: &node^.leading, find: find);
-    if bnot(find^.found) {
-      if node^.entries.len > 0_u64 {
-        set find^.found = True();
-        set find^.key = node^.entries[0_u64].pair.key;
-      }
-    }
-  }
+fn find_key(env: &StreamFind, key: &StreamId, value: &StreamNode) -> result: unit reads(key), writes(env) {
+  doc "Records the key under a cursor as the key found.";
+  set env^.found = True();
+  set env^.key = StreamId(ms: key^.ms, seq: key^.seq);
   return unit;
 }
 
@@ -752,7 +724,9 @@ fn stream_floor(log: &StreamLog, target: StreamId) -> find: StreamFind reads(log
   let zero = StreamId(ms: 0_u64, seq: 0_u64);
   let false_31 = False();
   let find = StreamFind(target: target, found: false_31, key: zero);
-  floor_link(link: &log^.nodes.root, find: &find);
+  let nothing = 0_u64;
+  let cursor = ordered_map_seek::<StreamId, StreamNode, u64, StreamId, fn id_place, ceiling>(map: &log^.nodes, seek: OrderedSeek::OrderedAtMost(), probe: &target, env: &nothing);
+  let seen = ordered_map_read::<StreamId, StreamNode, StreamFind, unit, fn find_key, ceiling>(map: &log^.nodes, cursor: &cursor, env: &find);
   return find;
 }
 
@@ -761,12 +735,13 @@ fn stream_head(log: &StreamLog) -> find: StreamFind reads(log) {
   let zero = StreamId(ms: 0_u64, seq: 0_u64);
   let false_32 = False();
   let find = StreamFind(target: zero, found: false_32, key: zero);
-  head_link(link: &log^.nodes.root, find: &find);
+  let cursor = ordered_map_first::<StreamId, StreamNode, ceiling>(map: &log^.nodes);
+  let seen = ordered_map_read::<StreamId, StreamNode, StreamFind, unit, fn find_key, ceiling>(map: &log^.nodes, cursor: &cursor, env: &find);
   return find;
 }
 
-fn walk_take(walk: &StreamWalk, item: &StreamItem, client: &Client) -> result: unit reads(item), writes(walk), writes(client) {
-  doc "Takes one live entry in range, writing it as [id, [field, value, ...]] when the walk emits, and ends the walk at its limit.";
+fn walk_take(walk: &StreamWalk, item: &StreamItem, index: u64) -> result: unit reads(item), writes(walk) {
+  doc "Takes one live entry in range, counting it and noting its place among its node's entries so that the walk can write it when it emits, and ends the walk at its limit.";
   if walk^.limit != 0_u64 {
     if walk^.taken >= walk^.limit {
       set walk^.ended = True();
@@ -775,16 +750,15 @@ fn walk_take(walk: &StreamWalk, item: &StreamItem, client: &Client) -> result: u
   }
   set walk^.taken = walk^.taken +wrap 1_u64;
   set walk^.seen = item^.id;
-  if walk^.emit {
-    reply_array(client: client, count: 2_u64);
-    let text = stream_id_text(id: item^.id);
-    reply_text(client: client, text: &text);
-    let count = item^.pairs.inner.len;
-    reply_array(client: client, count: count);
-    for @pairs (index in 0_u64..count) {
-      reply_text(client: client, text: &item^.pairs.inner[index]);
-    }
+  if walk^.node_taken == 0_u64 {
+    set walk^.span_from = index;
+    set walk^.span_to = index +wrap 1_u64;
+  } else if walk^.reverse {
+    set walk^.span_from = index;
+  } else {
+    set walk^.span_to = index +wrap 1_u64;
   }
+  set walk^.node_taken = walk^.node_taken +wrap 1_u64;
   if walk^.limit != 0_u64 {
     if walk^.taken >= walk^.limit {
       set walk^.ended = True();
@@ -793,42 +767,45 @@ fn walk_take(walk: &StreamWalk, item: &StreamItem, client: &Client) -> result: u
   return unit;
 }
 
-fn walk_items(walk: &StreamWalk, node: &StreamNode, client: &Client) -> result: unit reads(node), writes(walk), writes(client) {
-  doc "Visits a node's entries in the walk's order, taking the live ones in range and ending the walk at the first entry past it.";
-  let count = node^.items.inner.len;
+fn scan_node(env: &StreamWalk, key: &StreamId, value: &StreamNode) -> result: unit reads(key), reads(value), writes(env) {
+  doc "Visits a node's entries in the walk's order, taking the live ones in range and ending the walk at the first entry past it. The places of the entries taken are those from span_from up to span_to, among which only deleted entries are not taken.";
+  set env^.node_taken = 0_u64;
+  set env^.span_from = 0_u64;
+  set env^.span_to = 0_u64;
+  let count = value^.items.inner.len;
   for @items (step in 0_u64..count) {
-    if walk^.ended {
+    if env^.ended {
       return unit;
     }
     let index = step;
-    if walk^.reverse {
+    if env^.reverse {
       let back = count -wrap step;
       set index = back -wrap 1_u64;
     }
-    if index < node^.items.inner.len {
-      let item = &node^.items.inner[index];
-      if walk^.reverse {
-        let before = id_order(left: item^.id, right: walk^.low);
+    if index < value^.items.inner.len {
+      let item = &value^.items.inner[index];
+      if env^.reverse {
+        let before = id_order(left: item^.id, right: env^.low);
         if before < 0_i32 {
-          set walk^.ended = True();
+          set env^.ended = True();
           return unit;
         }
-        let above = id_order(left: item^.id, right: walk^.high);
+        let above = id_order(left: item^.id, right: env^.high);
         if above <= 0_i32 {
           if bnot(item^.deleted) {
-            walk_take(walk: walk, item: item, client: client);
+            walk_take(walk: env, item: item, index: index);
           }
         }
       } else {
-        let past = id_order(left: item^.id, right: walk^.high);
+        let past = id_order(left: item^.id, right: env^.high);
         if past > 0_i32 {
-          set walk^.ended = True();
+          set env^.ended = True();
           return unit;
         }
-        let reached = id_order(left: item^.id, right: walk^.low);
+        let reached = id_order(left: item^.id, right: env^.low);
         if reached >= 0_i32 {
           if bnot(item^.deleted) {
-            walk_take(walk: walk, item: item, client: client);
+            walk_take(walk: env, item: item, index: index);
           }
         }
       }
@@ -837,79 +814,88 @@ fn walk_items(walk: &StreamWalk, node: &StreamNode, client: &Client) -> result: 
   return unit;
 }
 
-fn walk_stream_link(link: &Slots<Box<OrderedNode<StreamId, StreamNode>>, 1>, walk: &StreamWalk, client: &Client) -> result: unit reads(link), writes(walk), writes(client) {
-  doc "Walks the subtree a link holds, if any. Reads the node tree's fields directly (wf-std-ordered-map-cursor).";
-  if walk^.ended {
-    return unit;
-  }
-  if link^.len > 0_u64 {
-    walk_stream_node(node: &link^[0_u64].inner, walk: walk, client: client);
+fn emit_item(env: &Client, key: &StreamId, value: &StreamNode) -> result: unit reads(key), reads(value), writes(env) {
+  doc "Writes the live entry at the place number holds among a node's entries as [id, [field, value, ...]]; a deleted entry, or a place past the node's entries, writes nothing.";
+  let index = env^.number;
+  if index < value^.items.inner.len {
+    let item = &value^.items.inner[index];
+    if bnot(item^.deleted) {
+      reply_array(client: env, count: 2_u64);
+      let text = stream_id_text(id: item^.id);
+      reply_text(client: env, text: &text);
+      let count = item^.pairs.inner.len;
+      reply_array(client: env, count: count);
+      for @pairs (field in 0_u64..count) {
+        reply_text(client: env, text: &item^.pairs.inner[field]);
+      }
+    }
   }
   return unit;
 }
 
-fn walk_stream_node(node: &OrderedNode<StreamId, StreamNode>, walk: &StreamWalk, client: &Client) -> result: unit reads(node), writes(walk), writes(client) {
-  doc "Walks a node's subtree in the walk's order, visiting each stream node's entries. When bounded, the stream nodes before the bound, or after it in reverse, are passed over: in order, only the subtree before the first key at least the bound can hold more of the walk; in reverse, only the subtree after the last key at most the bound. Reads the node tree's fields directly (wf-std-ordered-map-cursor).";
-  let count = node^.entries.len;
-  if walk^.reverse {
-    let position = count;
-    if walk^.bounded {
-      set position = 0_u64;
-      loop @seek {
-        if position >= count {
-          break @seek;
-        }
-        let order = id_order(left: node^.entries[position].pair.key, right: walk^.bound);
-        if order > 0_i32 {
-          break @seek;
-        }
-        set position = position +wrap 1_u64;
-      }
+fn emit_span(log: &StreamLog, cursor: &OrderedCursor, walk: &StreamWalk, client: &Client) -> result: unit reads(log), reads(cursor), reads(walk), writes(client) {
+  doc "Writes the entries a walk took from the node under a cursor, in the walk's order, handing each one's place among the node's entries to emit_item in number, which it leaves as it found it.";
+  let saved = client^.number;
+  let count = walk^.span_to -wrap walk^.span_from;
+  for @span (step in 0_u64..count) {
+    let index = walk^.span_from +wrap step;
+    if walk^.reverse {
+      let back = count -wrap step;
+      let top = back -wrap 1_u64;
+      set index = walk^.span_from +wrap top;
     }
-    for @entries (step in 0_u64..position) {
-      if walk^.ended {
-        return unit;
-      }
-      let back = position -wrap step;
-      let index = back -wrap 1_u64;
-      if index < node^.entries.len {
-        walk_stream_link(link: &node^.entries[index].after, walk: walk, client: client);
-        if walk^.ended {
-          return unit;
-        }
-        walk_items(walk: walk, node: &node^.entries[index].pair.value, client: client);
-      }
-    }
-    walk_stream_link(link: &node^.leading, walk: walk, client: client);
-    return unit;
+    set client^.number = index;
+    let written = ordered_map_read::<StreamId, StreamNode, Client, unit, fn emit_item, ceiling>(map: &log^.nodes, cursor: cursor, env: client);
   }
-  let first = 0_u64;
+  set client^.number = saved;
+  return unit;
+}
+
+fn stream_cursor(log: &StreamLog, walk: &StreamWalk) -> cursor: OrderedCursor reads(log), reads(walk) {
+  doc "The cursor a walk starts from: the node whose key is the walk's bound when it is bounded, and otherwise the first node.";
   if walk^.bounded {
-    loop @seek {
-      if first >= count {
-        break @seek;
-      }
-      let order = id_order(left: node^.entries[first].pair.key, right: walk^.bound);
-      if order >= 0_i32 {
-        break @seek;
-      }
-      set first = first +wrap 1_u64;
-    }
+    let nothing = 0_u64;
+    let found = ordered_map_seek::<StreamId, StreamNode, u64, StreamId, fn id_place, ceiling>(map: &log^.nodes, seek: OrderedSeek::OrderedAtLeast(), probe: &walk^.bound, env: &nothing);
+    return found;
   }
-  if first == 0_u64 {
-    walk_stream_link(link: &node^.leading, walk: walk, client: client);
-  } else {
-    let previous = first -wrap 1_u64;
-    if previous < node^.entries.len {
-      walk_stream_link(link: &node^.entries[previous].after, walk: walk, client: client);
-    }
+  let first = ordered_map_first::<StreamId, StreamNode, ceiling>(map: &log^.nodes);
+  return first;
+}
+
+fn stream_step(log: &StreamLog, cursor: &OrderedCursor, walk: &StreamWalk) -> moved: Bool reads(log), reads(walk), writes(cursor) {
+  doc "Moves a walk's cursor to the next node in the walk's order and reports whether there is one.";
+  if walk^.reverse {
+    let behind = ordered_map_step::<StreamId, StreamNode, ceiling>(map: &log^.nodes, cursor: cursor, direction: OrderedDirection::OrderedBackward());
+    return behind;
   }
-  for @entries (index in first..count) {
+  let ahead = ordered_map_step::<StreamId, StreamNode, ceiling>(map: &log^.nodes, cursor: cursor, direction: OrderedDirection::OrderedForward());
+  return ahead;
+}
+
+fn walk_nodes(log: &StreamLog, walk: &StreamWalk, client: &Client) -> result: unit reads(log), writes(walk), writes(client) {
+  doc "Walks the stream nodes from the walk's cursor in its order, scanning each node's entries and, when the walk emits, writing those it took, until the walk ends or no node remains.";
+  let cursor = stream_cursor(log: log, walk: walk);
+  let running = True();
+  loop @nodes {
+    if running {
+    } else {
+      break @nodes;
+    }
     if walk^.ended {
-      return unit;
+      break @nodes;
     }
-    walk_items(walk: walk, node: &node^.entries[index].pair.value, client: client);
-    walk_stream_link(link: &node^.entries[index].after, walk: walk, client: client);
+    let scanned = ordered_map_read::<StreamId, StreamNode, StreamWalk, unit, fn scan_node, ceiling>(map: &log^.nodes, cursor: &cursor, env: walk);
+    match scanned {
+      Ok(value: done) => {
+        if walk^.emit {
+          emit_span(log: log, cursor: &cursor, walk: walk, client: client);
+        }
+        set running = stream_step(log: log, cursor: &cursor, walk: walk);
+      }
+      Err(error: absent) => {
+        set running = False();
+      }
+    }
   }
   return unit;
 }
@@ -922,13 +908,13 @@ fn stream_walk(log: &StreamLog, low: StreamId, high: StreamId, reverse: Bool, li
   }
   let find = stream_floor(log: log, target: target);
   let false_33 = False();
-  let walk = StreamWalk(low: low, high: high, bound: find.key, bounded: find.found, reverse: reverse, limit: limit, taken: 0_u64, ended: false_33, emit: emit, seen: low);
+  let walk = StreamWalk(low: low, high: high, bound: find.key, bounded: find.found, reverse: reverse, limit: limit, taken: 0_u64, ended: false_33, emit: emit, seen: low, node_taken: 0_u64, span_from: 0_u64, span_to: 0_u64);
   if reverse {
     if bnot(find.found) {
       return walk;
     }
   }
-  walk_stream_link(link: &log^.nodes.root, walk: &walk, client: client);
+  walk_nodes(log: log, walk: &walk, client: client);
   return walk;
 }
 
