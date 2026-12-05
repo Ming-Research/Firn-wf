@@ -1263,7 +1263,7 @@ fn rank_placed(env: &KeyEnv, left: &Rank, right: &Rank) -> order: i32 reads(left
 
 fn rank_before(sorted: &Sorted, key: &Rank, env: &KeyEnv) -> below: u64 reads(sorted), reads(key), reads(env) {
   doc "How many ranks of the set come before the key: the position of the first rank at or after it, counted by the map, and the set's size when no rank is at or after it.";
-  let from = OrderedSeek::OrderedAtLeast();
+  let from = OrderedSeek::OrderedAbove();
   let cursor = ordered_map_seek::<Rank, unit, KeyEnv, Rank, fn rank_placed, ceiling>(map: &sorted^.order, seek: from, probe: key, env: env);
   let counted = ordered_map_rank::<Rank, unit, ceiling>(map: &sorted^.order, cursor: &cursor);
   match counted {
