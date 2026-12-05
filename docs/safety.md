@@ -10,8 +10,8 @@ All of it is conditional on the page's [trusted base][claims-tcb]
 ([SCOPE-3][scope]). It does not establish Redis compatibility, durability of
 every acknowledged write, or continuous availability.
 
-[`whitefoot.pin`](../whitefoot.pin) now names `wf-63b7cbb03820` (specification
-v0.165). The specification passages, source-line anchors and runtime census
+[`whitefoot.pin`](../whitefoot.pin) now names `wf-fdb30312b4ce` (specification
+v0.176). The specification passages, source-line anchors and runtime census
 below were read at `wf-af7665be672d` and have not been read again at the
 newer release; "the pin" and "pinned" below mean that audited release. Firn
 builds, passes its gate and compiles the safety witnesses under the newer
