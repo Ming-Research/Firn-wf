@@ -43,10 +43,10 @@ written before any measurement.
 ## Performance comparison, stated before measuring
 
 **Question.** Does the firn built with `wf-fdb30312b4ce` serve any of
-`redis-benchmark`'s default tests, or the set and hash reads and removals
-below, or `xrange_10`, slower than the firn built with `wf-63b7cbb03820`? The
-two builds differ by the pin move and the source edits it required; the
-comparison does not separate the compiler from those edits.
+`redis-benchmark`'s default tests, the set and hash reads and removals below,
+`xrange_10`, or the sorted-set reads below slower than the firn built with
+`wf-63b7cbb03820`? The two builds differ by the pin move and the source edits
+it required; the comparison does not separate the compiler from those edits.
 
 **Sides.** Three images, interleaved by `redis-bench.sh compare` through
 `redis-bench.yml` (`mode compare`, `make firn-lto` for each): `base` is
@@ -56,18 +56,27 @@ from the base by the run's noise alone.
 
 **Workload, measure and verdicts.** As in
 [whitefoot-v0165-pin.md](whitefoot-v0165-pin.md#performance-comparison-stated-before-measuring),
-with `xrange_10` added to its 23 tests at pipeline depths 16 and 1: the
-verdict of a cell is the interval of head/base against 1, a cell counts only
-if its base-twin/base interval holds 1, and a cell whose clients average over
-90% busy is client-limited and not judged.
+with `xrange_10` and three sorted-set reads added to its 23 tests, at pipeline
+depths 16 and 1. The sorted-set reads are the ones whose walk now goes through
+cursors, two reads of the order tree for each rank taken, and whose rank now
+comes from a seek and a count: `zrange_100` (`ZRANGE myzset 0 99`),
+`zrangebyscore_100` (`ZRANGEBYSCORE myzset 50000 100000 LIMIT 0 100`) and
+`zrank` (`ZRANK myzset element:__rand_int__`), on a sorted set of about 100000
+members scored at random below 100000 and filled outside the timed span by
+`redis-bench.sh`. The tests are given to the workflow as
+`tests: zrange_100 zrangebyscore_100 zrank xrange_10 ...`. The verdict of a
+cell is the interval of head/base against 1, a cell counts only if its
+base-twin/base interval holds 1, and a cell whose clients average over 90%
+busy is client-limited and not judged.
 
 **Rejected if** a counting cell's head/base interval lies wholly below 1: the
 move costs throughput on that test, of the interval's size, and goes to its
 own item. The cause is not named without a profile.
 
-**Not covered.** `redis-bench.sh` has no test for `ZRANGE`, `ZRANGEBYSCORE`,
-`ZRANK` or the other sorted-set reads that now walk through cursors, so this
-comparison says nothing about their cost; `zpopmin` uses the cursors only for
+**Not covered.** Reads by member (`ZRANGEBYLEX`) and reversed reads have no
+workload of their own: they take the same cursor steps as the forward reads
+above, and the tests of `tests/zset_ranges.rs` and `tests/streams.rs` compare
+their replies with Redis, not their cost. `zpopmin` uses the cursors only for
 the lowest rank.
 
 ## Results
