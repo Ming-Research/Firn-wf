@@ -50,7 +50,9 @@
 #                                 xadd_maxlen and xrange_10 for streams, and
 #                                 sismember, srem, hget and hdel on a set or
 #                                 hash of 100000 members filled outside the
-#                                 timed span; any other name is a
+#                                 timed span, and zrange_100, zrangebyscore_100
+#                                 and zrank on a sorted set of about 100000
+#                                 members filled outside it; any other name is a
 #                                 redis-benchmark -t test) at each
 #                                 depth in COMPARE_DEPTHS (default 16 1) for
 #                                 COMPARE_SECONDS (default 10) each, on
@@ -1718,6 +1720,20 @@ compare_client() {
             redis-cli -p "$PORT" DEL myhash >/dev/null
             redis-benchmark -p "$PORT" -n 1000000 -r 100000 -P 16 -q HSET myhash element:__rand_int__ xxx >/dev/null 2>&1
             what="$(echo "$1" | tr a-z A-Z) myhash element:__rand_int__"
+            ;;
+        zrange_100|zrangebyscore_100|zrank)
+            # Reads of a sorted set of about 100000 members, each scored at
+            # random below 100000, filled outside the timed span: the first
+            # 100 by rank, 100 from the score 50000 up, and the rank of a
+            # member that is mostly there. These are the reads that walk the
+            # order tree's nodes.
+            redis-cli -p "$PORT" DEL myzset >/dev/null
+            redis-benchmark -p "$PORT" -n 1000000 -r 100000 -P 16 -q ZADD myzset __rand_int__ element:__rand_int__ >/dev/null 2>&1
+            case $1 in
+                zrange_100) what="ZRANGE myzset 0 99" ;;
+                zrangebyscore_100) what="ZRANGEBYSCORE myzset 50000 100000 LIMIT 0 100" ;;
+                *) what="ZRANK myzset element:__rand_int__" ;;
+            esac
             ;;
     esac
     ticks=$(server_ticks)

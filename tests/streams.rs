@@ -135,6 +135,57 @@ fn boundary_commands() -> Vec<Vec<String>> {
     commands
 }
 
+/// Ranges over streams of many nodes, at each node limit from one entry to one
+/// node for all: starts and ends on live, deleted and absent IDs, inclusive and
+/// exclusive, forward and reversed, with COUNT stopping in the middle of a node,
+/// after deletions that empty a node, leave one entry in it and span two nodes.
+fn range_commands() -> Vec<Vec<String>> {
+    const STARTS: [&str; 21] = [
+        "-", "1-0", "2-0", "6-0", "7-0", "8-0", "9-0", "(9-0", "10-0", "(20-0", "21-0", "34-0", "(34-0",
+        "35-0", "37-0", "5-1", "(5-1", "58-0", "60-0", "(60-0", "61-0",
+    ];
+    const ENDS: [&str; 13] = [
+        "+", "61-0", "60-0", "(60-0", "37-0", "(36-0", "11-0", "(10-0", "9-0", "6-0", "(6-0", "1-0", "0-0",
+    ];
+    const COUNTS: [&str; 5] = ["", "COUNT 1", "COUNT 2", "COUNT 4", "COUNT 7"];
+    let line = |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_owned).collect() };
+    let mut commands = Vec::new();
+    for entries in ["1", "3", "4", "100"] {
+        commands.push(words(&format!("CONFIG SET stream-node-max-entries {entries}")));
+        commands.push(words("DEL s"));
+        for index in 1..=60_u64 {
+            commands.push(words(&format!("XADD s {index}-0 f {index}")));
+            if index % 5 == 0 {
+                commands.push(words(&format!("XADD s {index}-1 g v")));
+            }
+        }
+        commands.push(words("XDEL s 7-0 8-0 9-0 20-0 35-0 36-0 5-1"));
+        commands.push(words("XLEN s"));
+        for (row, start) in STARTS.iter().enumerate() {
+            for (column, end) in ENDS.iter().enumerate() {
+                let forward = COUNTS[(row + column) % COUNTS.len()];
+                let backward = COUNTS[(row + column + 2) % COUNTS.len()];
+                commands.push(line(&format!("XRANGE s {start} {end} {forward}")));
+                commands.push(line(&format!("XREVRANGE s {end} {start} {backward}")));
+            }
+        }
+        for read in [
+            "XREAD COUNT 5 STREAMS s 0", "XREAD COUNT 4 STREAMS s 6-0", "XREAD COUNT 4 STREAMS s 7-0",
+            "XREAD COUNT 3 STREAMS s 20-0", "XREAD COUNT 9 STREAMS s 59-0", "XREAD COUNT 2 STREAMS s 60-0",
+            "XREAD STREAMS s 0",
+        ] {
+            commands.push(words(read));
+        }
+        commands.push(words("XDEL s 1-0 2-0 3-0 4-0 5-0 6-0"));
+        commands.push(words("XRANGE s - + COUNT 3"));
+        commands.push(words("XREVRANGE s + - COUNT 3"));
+        commands.push(words("XDEL s 55-0 56-0 57-0 58-0 59-0 60-0"));
+        commands.push(words("XRANGE s - +"));
+        commands.push(words("XREVRANGE s + -"));
+    }
+    commands
+}
+
 fn reply_commands() -> Vec<Vec<String>> {
     [
         "DEL s r", "XADD s 1-1 a 1 b 2", "XADD s 1-* c 3", "XADD s 2-* d 4", "XADD s 5 e 5",
@@ -187,6 +238,17 @@ fn streams_answer_as_redis_does() {
     compare(&mut server, &mut oracle, &reply_commands());
     compare(&mut server, &mut oracle, &transaction_commands());
     compare(&mut server, &mut oracle, &boundary_commands());
+    stop(server);
+    stop(oracle);
+}
+
+#[test]
+fn stream_ranges_across_nodes_answer_as_redis_does() {
+    let directory = fixture_directory();
+    let program = CompiledProgram::from_environment();
+    let mut oracle = redis(directory.path(), false);
+    let mut server = firn_in(&program, false);
+    compare(&mut server, &mut oracle, &range_commands());
     stop(server);
     stop(oracle);
 }
