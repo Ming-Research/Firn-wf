@@ -346,7 +346,9 @@ fn sorted_sets_of_every_small_size_answer_as_redis_does() {
             let mut texts = vec![
                 "ZCARD s".to_owned(), "ZRANGE s 0 -1 WITHSCORES".to_owned(), "ZREVRANGE s 0 -1".to_owned(),
                 "ZRANGE s 1 -2".to_owned(), "ZRANGE s -2 1 REV".to_owned(),
-                format!("ZRANGE s 0 {high} BYSCORE REV LIMIT 1 3"),
+                format!("ZRANGE s {high} 0 BYSCORE REV LIMIT 1 3"),
+                format!("ZRANGE s +inf {middle} BYSCORE REV WITHSCORES"),
+                format!("ZRANGE s ({high} ({middle} BYSCORE REV"),
                 format!("ZRANGE s {middle} {high} BYSCORE WITHSCORES"),
                 format!("ZRANGE s ({middle} +inf BYSCORE LIMIT 1 -1"),
                 format!("ZCOUNT s (1 ({last}"), format!("ZRANK s m{:03}", 0),
