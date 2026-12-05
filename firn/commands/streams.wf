@@ -858,7 +858,7 @@ fn stream_cursor(log: &StreamLog, walk: &StreamWalk) -> cursor: OrderedCursor re
   doc "The cursor a walk starts from: the node whose key is the walk's bound when it is bounded, and otherwise the first node.";
   if walk^.bounded {
     let nothing = 0_u64;
-    let from = OrderedSeek::OrderedAbove();
+    let from = OrderedSeek::OrderedAtLeast();
     let found = ordered_map_seek::<StreamId, StreamNode, u64, StreamId, fn id_place, ceiling>(map: &log^.nodes, seek: from, probe: &walk^.bound, env: &nothing);
     return found;
   }
