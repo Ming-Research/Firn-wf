@@ -708,7 +708,9 @@ fn stream_node_new(id: StreamId, pairs: Box<Slots<Bytes>>) -> node: StreamNode p
 
 fn id_place(env: &u64, left: &StreamId, right: &StreamId) -> order: i32 reads(left), reads(right) {
   doc "Orders a stored node key against a probe ID as streamCompareID does.";
-  let order = id_order(left: StreamId(ms: left^.ms, seq: left^.seq), right: StreamId(ms: right^.ms, seq: right^.seq));
+  let stored = StreamId(ms: left^.ms, seq: left^.seq);
+  let probe = StreamId(ms: right^.ms, seq: right^.seq);
+  let order = id_order(left: stored, right: probe);
   return order;
 }
 
@@ -725,7 +727,8 @@ fn stream_floor(log: &StreamLog, target: StreamId) -> find: StreamFind reads(log
   let false_31 = False();
   let find = StreamFind(target: target, found: false_31, key: zero);
   let nothing = 0_u64;
-  let cursor = ordered_map_seek::<StreamId, StreamNode, u64, StreamId, fn id_place, ceiling>(map: &log^.nodes, seek: OrderedSeek::OrderedAtMost(), probe: &target, env: &nothing);
+  let upto = OrderedSeek::OrderedAtMost();
+  let cursor = ordered_map_seek::<StreamId, StreamNode, u64, StreamId, fn id_place, ceiling>(map: &log^.nodes, seek: upto, probe: &target, env: &nothing);
   let seen = ordered_map_read::<StreamId, StreamNode, StreamFind, unit, fn find_key, ceiling>(map: &log^.nodes, cursor: &cursor, env: &find);
   return find;
 }
@@ -855,7 +858,8 @@ fn stream_cursor(log: &StreamLog, walk: &StreamWalk) -> cursor: OrderedCursor re
   doc "The cursor a walk starts from: the node whose key is the walk's bound when it is bounded, and otherwise the first node.";
   if walk^.bounded {
     let nothing = 0_u64;
-    let found = ordered_map_seek::<StreamId, StreamNode, u64, StreamId, fn id_place, ceiling>(map: &log^.nodes, seek: OrderedSeek::OrderedAtLeast(), probe: &walk^.bound, env: &nothing);
+    let from = OrderedSeek::OrderedAtLeast();
+    let found = ordered_map_seek::<StreamId, StreamNode, u64, StreamId, fn id_place, ceiling>(map: &log^.nodes, seek: from, probe: &walk^.bound, env: &nothing);
     return found;
   }
   let first = ordered_map_first::<StreamId, StreamNode, ceiling>(map: &log^.nodes);
@@ -865,10 +869,12 @@ fn stream_cursor(log: &StreamLog, walk: &StreamWalk) -> cursor: OrderedCursor re
 fn stream_step(log: &StreamLog, cursor: &OrderedCursor, walk: &StreamWalk) -> moved: Bool reads(log), reads(walk), writes(cursor) {
   doc "Moves a walk's cursor to the next node in the walk's order and reports whether there is one.";
   if walk^.reverse {
-    let behind = ordered_map_step::<StreamId, StreamNode, ceiling>(map: &log^.nodes, cursor: cursor, direction: OrderedDirection::OrderedBackward());
+    let back = OrderedDirection::OrderedBackward();
+    let behind = ordered_map_step::<StreamId, StreamNode, ceiling>(map: &log^.nodes, cursor: cursor, direction: back);
     return behind;
   }
-  let ahead = ordered_map_step::<StreamId, StreamNode, ceiling>(map: &log^.nodes, cursor: cursor, direction: OrderedDirection::OrderedForward());
+  let forward = OrderedDirection::OrderedForward();
+  let ahead = ordered_map_step::<StreamId, StreamNode, ceiling>(map: &log^.nodes, cursor: cursor, direction: forward);
   return ahead;
 }
 
