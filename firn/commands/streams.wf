@@ -727,7 +727,7 @@ fn stream_floor(log: &StreamLog, target: StreamId) -> find: StreamFind reads(log
   let false_31 = False();
   let find = StreamFind(target: target, found: false_31, key: zero);
   let nothing = 0_u64;
-  let upto = OrderedSeek::OrderedBelow();
+  let upto = OrderedSeek::OrderedAtMost();
   let cursor = ordered_map_seek::<StreamId, StreamNode, u64, StreamId, fn id_place, ceiling>(map: &log^.nodes, seek: upto, probe: &target, env: &nothing);
   let seen = ordered_map_read::<StreamId, StreamNode, StreamFind, unit, fn find_key, ceiling>(map: &log^.nodes, cursor: &cursor, env: &find);
   return find;
