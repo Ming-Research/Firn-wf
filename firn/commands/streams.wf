@@ -770,7 +770,7 @@ fn walk_take(walk: &StreamWalk, item: &StreamItem, index: u64) -> result: unit r
   return unit;
 }
 
-fn scan_node(env: &StreamWalk, key: &StreamId, value: &StreamNode) -> result: unit reads(key), reads(value), writes(env) {
+fn scan_node(env: &StreamWalk, key: &StreamId, value: &StreamNode) -> result: unit reads(value), writes(env) {
   doc "Visits a node's entries in the walk's order, taking the live ones in range and ending the walk at the first entry past it. The places of the entries taken are those from span_from up to span_to, among which only deleted entries are not taken.";
   set env^.node_taken = 0_u64;
   set env^.span_from = 0_u64;
@@ -817,7 +817,7 @@ fn scan_node(env: &StreamWalk, key: &StreamId, value: &StreamNode) -> result: un
   return unit;
 }
 
-fn emit_item(env: &Client, key: &StreamId, value: &StreamNode) -> result: unit reads(key), reads(value), writes(env) {
+fn emit_item(env: &Client, key: &StreamId, value: &StreamNode) -> result: unit reads(value), writes(env) {
   doc "Writes the live entry at the place number holds among a node's entries as [id, [field, value, ...]]; a deleted entry, or a place past the node's entries, writes nothing.";
   let index = env^.number;
   if index < value^.items.inner.len {

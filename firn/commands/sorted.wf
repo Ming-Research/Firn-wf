@@ -1255,7 +1255,7 @@ fn run_zmscore(store: &Keyspace, input: &[u8], args: &Box<Slots<Span>>, client: 
   return unit;
 }
 
-fn rank_placed(env: &KeyEnv, left: &Rank, right: &Rank) -> order: i32 reads(env), reads(left), reads(right) {
+fn rank_placed(env: &KeyEnv, left: &Rank, right: &Rank) -> order: i32 reads(left), reads(right) {
   doc "Orders a stored rank against a probe rank as the set orders ranks.";
   let order = rank_compare(env: env, left: left, right: right);
   return order;
