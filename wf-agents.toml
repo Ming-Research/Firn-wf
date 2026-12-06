@@ -44,7 +44,7 @@ workflow = "fast.yml"
 # and that machine keeps each work's tree, with firn's builds and the reference Redis, between runs, so a work's run
 # builds again only what the work changed. aof-sync-fault needs a device only root can make, so it runs in a job of the
 # same workflow on GitHub's ubuntu-24.04.
-runner = "14900k"
+runners = ["14900k"]
 # The inputs that carry how long the named tests may take together, which run-tests.py holds them to, and the work a
 # run is for, whose tree on the 14900k keeps its builds.
 budget_input = "budget_seconds"
@@ -58,7 +58,7 @@ too_long = "25m"
 # tree's change log and the pin of a main release (design-readiness.yml). check.yml also checks every push but those to
 # the engine's branches, and design-readiness.yml every pull request that is ready and every push to main.
 workflows = ["check.yml", "design-readiness.yml"]
-runner = "github"
+runners = ["github"]
 too_long = "90m"
 
 # firn merges its pull requests with a merge commit, as all of them so far. A work's branch is deleted once merged, its
