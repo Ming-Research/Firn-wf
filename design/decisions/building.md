@@ -7,6 +7,10 @@ firn builds with the published Whitefoot compiler release that `whitefoot.pin` n
 - rejected: an agent proposed a submodule of Whitefoot built in firn's CI; the owner rejected it, because firn would then compile Whitefoot in its own CI and carry Whitefoot's whole tree for one executable.
 - rejected: an agent proposed pinning a Whitefoot specification version; the owner rejected it, because the compiler changes within one specification version, and firn needs a compiler that changes only when firn chooses to adapt to it.
 
+### decision firn-stays-on-the-frozen-whitefoot-release
+`whitefoot.pin` names `wf-fdb30312b4ce`, the release of Whitefoot's tag `pre-spec-redesign`, and firn takes no periodic upgrade of Whitefoot.
+- replaced: periodic upgrading of `whitefoot.pin` to Whitefoot's newest main release was on main; the owner changed it, because the specification redesign is made on Whitefoot's main and downstream moves once, and the old and new language's differences would mix, so comparisons could not be made.
+
 ### decision firn-takes-whitefoot-rules-from-the-kit-submodule
 firn takes the pin's checks, the compiler's download and the rules for upgrading Whitefoot from the shared `whitefoot-kit` submodule, as every project written in Whitefoot does.
 - replaced: a copy of the pin plumbing and rules in each project was on main; the owner changed it, because the copies drifted apart, and one change had to be made again in every project.
