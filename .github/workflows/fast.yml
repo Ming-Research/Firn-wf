@@ -352,6 +352,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(vars.FIRN_FAST_ROOT_JOB_MINUTES || '30') }}
     env:
+      # This job checks out a new tree each time, so it has no kept build for
+      # fragments to hit: it builds the test program whole, as check.yml does
+      # (make gate-sync checks this line).
+      FIRN_TEST_BUILD: whole
       REDIS_COMPAT_CACHE: ${{ github.workspace }}/build/redis-compat-cache
       TESTS_JUNIT: ${{ github.workspace }}/build/test-results/tests (ubuntu-24.04).xml
       TESTS_SUITE: tests (ubuntu-24.04)

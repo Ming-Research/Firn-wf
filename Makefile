@@ -111,10 +111,37 @@ $(BUILD)/firn: $(PIN) $(WHITEFOOTC) $(FIRN_SOURCES)
 
 # The network cases use the overlap lowering with every eligible call
 # offered, as they did in Whitefoot's program tests.
-firn-test: $(BUILD)/firn-test
+#
+# The test program is built in one of two ways, chosen by FIRN_TEST_BUILD:
+#   fragments  `--fragments function`: the compiler splits the program into
+#              functions and caches each by its content, so an edit
+#              recompiles only the few it changes. The choice for a tree that
+#              keeps its build/ from one run to the next (a developer's, the
+#              fast workflow's on its own machine).
+#   whole      the program compiled as one, as firn-lto ships it. The full
+#              check builds it so, and so does a job whose checkout is new
+#              each time and has no cache for fragments to hit (check.yml and
+#              fast.yml set it in their environment).
+# The value is read when the Makefile is, so `make check` selects whole
+# without it being set; a value in the environment or on the command line wins.
+# gate-sync checks the selection and the compiler's arguments.
+FIRN_TEST_BUILD ?= $(if $(filter check,$(MAKECMDGOALS)),whole,fragments)
+
+ifeq ($(FIRN_TEST_BUILD),fragments)
+FIRN_TEST_PROGRAM := $(BUILD)/firn-test
+else ifeq ($(FIRN_TEST_BUILD),whole)
+FIRN_TEST_PROGRAM := $(BUILD)/firn-test-whole
+else
+$(error FIRN_TEST_BUILD is fragments or whole, not "$(FIRN_TEST_BUILD)")
+endif
+
+firn-test: $(FIRN_TEST_PROGRAM)
 
 $(BUILD)/firn-test: $(PIN) $(WHITEFOOTC) $(FIRN_SOURCES)
-	$(WFC) --par --par-call-grain off --graph $(FIRN_GRAPH) --entry firn --cache $(REL_BUILD)/firn-test-cache -o $(REL_BUILD)/firn-test
+	$(WFC) --fragments function --par --par-call-grain off --graph $(FIRN_GRAPH) --entry firn --cache $(REL_BUILD)/firn-test-cache -o $(REL_BUILD)/firn-test
+
+$(BUILD)/firn-test-whole: $(PIN) $(WHITEFOOTC) $(FIRN_SOURCES)
+	$(WFC) --par --par-call-grain off --graph $(FIRN_GRAPH) --entry firn --cache $(REL_BUILD)/firn-test-whole-cache -o $(REL_BUILD)/firn-test-whole
 
 # Every cargo test of the network cases runs through tests/clean-tmp.sh, which
 # gives the run a private TMPDIR that must be empty when the run ends.
@@ -129,11 +156,11 @@ CLEAN_TMP := $(ROOT)/tests/clean-tmp.sh
 test: firn-test
 	sh $(CLEAN_TMP) --self-test
 	@redis_bin=$$(REDIS_COMPAT_CACHE="$(REDIS_COMPAT_CACHE)" $(ROOT)/tests/redis-suite/reference.sh) && \
-	FIRN=$(BUILD)/firn-test REDIS_SERVER="$$redis_bin/redis-server" \
+	FIRN=$(FIRN_TEST_PROGRAM) REDIS_SERVER="$$redis_bin/redis-server" \
 	  sh $(CLEAN_TMP) cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked -- --skip rewrite_faults:: --show-output
 	@redis_bin=$$(REDIS_COMPAT_CACHE="$(REDIS_COMPAT_CACHE)" $(ROOT)/tests/redis-suite/reference.sh) || exit $$?; \
 	log=$$(mktemp) || exit $$?; trap 'rm -f "$$log"' EXIT; \
-	FIRN=$(BUILD)/firn-test REDIS_SERVER="$$redis_bin/redis-server" \
+	FIRN=$(FIRN_TEST_PROGRAM) REDIS_SERVER="$$redis_bin/redis-server" \
 	  sh $(CLEAN_TMP) cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked --test network rewrite_faults:: -- \
 	  --test-threads=1 --nocapture >"$$log" 2>&1; status=$$?; cat "$$log"; \
 	[ $$status -eq 0 ] && grep -q '^test result: ok\. 4 passed' "$$log"
@@ -148,7 +175,7 @@ network-case: firn-test
 	[ -n "$$case" ] && [ "$$case" != "$$TEST_NAME" ] || { echo "network-case: name a case as network::<path>" >&2; exit 2; }; \
 	redis_bin=$$(REDIS_COMPAT_CACHE="$(REDIS_COMPAT_CACHE)" $(ROOT)/tests/redis-suite/reference.sh) || exit $$?; \
 	log=$$(mktemp) || exit $$?; trap 'rm -f "$$log"' EXIT; \
-	FIRN=$(BUILD)/firn-test REDIS_SERVER="$$redis_bin/redis-server" \
+	FIRN=$(FIRN_TEST_PROGRAM) REDIS_SERVER="$$redis_bin/redis-server" \
 	  sh $(CLEAN_TMP) cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked --test network -- \
 	  --exact "$$case" --test-threads=1 --nocapture >"$$log" 2>&1; status=$$?; cat "$$log"; \
 	[ $$status -eq 0 ] || exit $$status; \
@@ -218,7 +245,7 @@ aof-sync-fault: firn-test
 	@test -n "$(REDIS_SERVER)" || { echo "aof-sync-fault: set REDIS_SERVER to a redis-server 7.2.16, the oracle" >&2; exit 1; }
 	@test -x "$(REDIS_SERVER)" || { echo "aof-sync-fault: REDIS_SERVER=$(REDIS_SERVER) is not an executable" >&2; exit 1; }
 	@log=$$(mktemp) && trap 'rm -f "$$log"' EXIT && \
-	FIRN=$(BUILD)/firn-test FIRN_SYNC_FAULT_MOUNT="$(FIRN_SYNC_FAULT_MOUNT)" REDIS_SERVER="$(REDIS_SERVER)" \
+	FIRN=$(FIRN_TEST_PROGRAM) FIRN_SYNC_FAULT_MOUNT="$(FIRN_SYNC_FAULT_MOUNT)" REDIS_SERVER="$(REDIS_SERVER)" \
 	  sh $(CLEAN_TMP) cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked --test network -- \
 	  --ignored --exact --nocapture --test-threads=1 \
 	  aof_sync_fault::aof_sync_failure_refuses_writes_and_recovers_on_a_failing_device \
@@ -256,9 +283,21 @@ design-ready:
 # CHECK_TARGETS. The comparison must also refuse a workflow without the
 # redis-suite step and one with an extra `make firn-lto`.
 #
-# It also checks, from what make would run, that the compiler's four builds
-# (firn, firn-test, firn-lto, list-ceiling) are given no argument that holds
-# this tree's path, which is what lets a cache copied from another tree hit.
+# It also reads, from what make would run, the compiler's five builds (firn,
+# firn-test as fragments, firn-test as a whole program, firn-lto,
+# list-ceiling): none is given an argument that holds this tree's path, which
+# is what lets a cache copied from another tree hit, and only the fragment
+# build of the test program has `--fragments function`. The reads of
+# firn-test force it out of date (-W), since make prints the recipe of a
+# built target only then, and a tree that keeps its build is the case that
+# matters. FIRN_TEST_BUILD's default is read with the variable taken out of
+# the environment and given on no command line: `firn-test` alone must build
+# fragments and `check` must run the network cases on the whole program, so
+# a default that always gave one build fails one of the two reads. (-o
+# gate-sync keeps the read of `check` from making this target, whose $(MAKE)
+# lines run under -n.) check.yml's environment and fast.yml's `github` job,
+# which has no kept build tree, must set the variable to whole, each with a
+# negative.
 gate-sync:
 	@workflow=$(ROOT)/.github/workflows/check.yml; \
 	want="$$(printf '%s\n' $(CHECK_TARGETS) | sort -u | tr '\n' ' ')"; \
@@ -268,7 +307,28 @@ gate-sync:
 		&& [ "$$({ cat $$workflow; echo '        run: make firn-lto'; } | runs)" != "$$want" ] \
 		|| { echo "gate-sync: the comparison accepted a changed workflow" >&2; exit 1; }; \
 	echo "gate-sync: check.yml runs every target of make check: $$want"
-	@graphs="$$($(MAKE) --no-print-directory -n -W $(ROOT)/firn/modules.wfg -o $(WHITEFOOTC) -o $(PIN) firn firn-test firn-lto list-ceiling | sed -n 's/.* --graph //p')"; \
-	[ "$$(printf '%s\n' "$$graphs" | wc -l)" -eq 4 ] || { echo "gate-sync: expected the compiler's four invocations, saw: $$graphs" >&2; exit 1; }; \
-	if printf '%s\n' "$$graphs" | grep -qF -- "$(ROOT)"; then echo "gate-sync: a compiler invocation holds the tree's path: $$graphs" >&2; exit 1; fi; \
-	echo "gate-sync: the compiler is given no path of the tree"
+	@workflow=$(ROOT)/.github/workflows/check.yml; \
+	fail() { echo "gate-sync: $$1" >&2; exit 1; }; \
+	common="--no-print-directory -n -W $(ROOT)/firn/modules.wfg -o $(WHITEFOOTC) -o $(PIN)"; \
+	compiles() { grep -F -- ' --graph ' | sed 's/^cd [^ ]* && [^ ]* //'; }; \
+	fragments="$$($(MAKE) $$common FIRN_TEST_BUILD=fragments firn-test | compiles)"; \
+	whole="$$($(MAKE) $$common FIRN_TEST_BUILD=whole firn-test | compiles)"; \
+	others="$$($(MAKE) $$common firn firn-lto list-ceiling | compiles)"; \
+	[ "$$(printf '%s\n' "$$fragments" | wc -l)" -eq 1 ] && [ "$$(printf '%s\n' "$$whole" | wc -l)" -eq 1 ] && [ "$$(printf '%s\n' "$$others" | wc -l)" -eq 3 ] \
+		|| fail "expected the compiler's five invocations, saw: $$fragments / $$whole / $$others"; \
+	if printf '%s\n%s\n%s\n' "$$fragments" "$$whole" "$$others" | grep -qF -- "$(ROOT)"; then fail "a compiler invocation holds the tree's path: $$fragments / $$whole / $$others"; fi; \
+	printf '%s\n' "$$fragments" | grep -qF -- '--fragments function' || fail "the fragment build of the test program lacks --fragments function: $$fragments"; \
+	if printf '%s\n%s\n' "$$whole" "$$others" | grep -qF -- '--fragments'; then fail "a build that is whole has --fragments: $$whole / $$others"; fi; \
+	echo "gate-sync: the compiler is given no path of the tree; only the fragment build of the test program splits it into functions"; \
+	default="$$(env -u FIRN_TEST_BUILD $(MAKE) $$common firn-test | compiles)"; \
+	printf '%s\n' "$$default" | grep -qF -- '--fragments function' || fail "make firn-test without FIRN_TEST_BUILD does not build fragments: $$default"; \
+	selected="$$(env -u FIRN_TEST_BUILD $(MAKE) --no-print-directory -n -o gate-sync -o $(WHITEFOOTC) -o $(PIN) check | grep -oE '[[:space:]]FIRN=[^[:space:]]+' | sed 's/^[[:space:]]*//' | sort -u)"; \
+	[ "$$selected" = "FIRN=$(BUILD)/firn-test-whole" ] || fail "make check without FIRN_TEST_BUILD runs the network cases on [$$selected], not on the whole-program test program"; \
+	echo "gate-sync: firn-test builds fragments and make check runs the whole-program test program, with FIRN_TEST_BUILD unset"; \
+	sets() { awk -v job="$$1" '/^[^ #]/ { top = ($$0 == "env:"); cur = ""; env = 0 } /^  [^ #]/ { cur = $$1; env = 0 } /^    [^ #]/ { env = ($$0 == "    env:") } job == "" && top && $$0 == "  FIRN_TEST_BUILD: whole" { found = 1 } job != "" && cur == job ":" && env && $$0 == "      FIRN_TEST_BUILD: whole" { found = 1 } END { exit !found }'; }; \
+	sets < $$workflow || fail "check.yml does not set FIRN_TEST_BUILD: whole in its workflow-level env"; \
+	if grep -v FIRN_TEST_BUILD $$workflow | sets; then fail "the check of check.yml accepted a workflow without the variable"; fi; \
+	fast=$(ROOT)/.github/workflows/fast.yml; \
+	sets github < $$fast || fail "fast.yml's github job does not set FIRN_TEST_BUILD: whole in its env"; \
+	if grep -v FIRN_TEST_BUILD $$fast | sets github; then fail "the check of fast.yml accepted a job without the variable"; fi; \
+	echo "gate-sync: check.yml and fast.yml's github job build the test program whole"
