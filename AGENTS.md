@@ -45,13 +45,21 @@ When priorities conflict, first:
   cite Whitefoot's paths of their time, such as `apps/firn/`.
 - Review checklist: [docs/review-checklist.md](docs/review-checklist.md).
 - Performance comparisons build firn with `make firn-lto` and run
-  `research/experiments/redis-bench/redis-bench.sh` on the 14900K through the
-  `redis-bench.yml` workflow; an upgrade of Whitefoot uses them for the
+  `research/experiments/redis-bench/redis-bench.sh`. The comparison of two
+  revisions of firn is the measurement `redis-bench` (`wf-agents.toml`,
+  `redis-bench-measure.yml`): the engine runs it on the NUC, which it empties
+  for each slice, so it waits for no quiet machine and voids no run. Its sides
+  are the commit the change began from, that commit's image run again as the
+  noise, and the commit measured; an upgrade of Whitefoot uses it for the
   comparison
-  [downstream.md](whitefoot-kit/downstream.md#upgrading-whitefoot) asks for.
-  The servers run on P-cores and the load clients on all 16 E-cores
-  (CPUs 16-31), for every competitor alike; a cell whose clients average over
-  90% busy is marked client-limited.
+  [downstream.md](whitefoot-kit/downstream.md#upgrading-whitefoot) asks for,
+  with an image built where its LLVM is where the two pins name different
+  majors (`images_run`). The baseline against the other servers and the
+  consumer workloads run through the `redis-bench.yml` workflow on the 14900K,
+  each run on the owner's word, since each takes the whole machine. There the
+  servers run on P-cores and the load clients on all 16 E-cores (CPUs 16-31),
+  for every competitor alike; a cell whose clients average over 90% busy is
+  marked client-limited.
 
 ## Checks
 
