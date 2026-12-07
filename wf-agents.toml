@@ -61,6 +61,65 @@ workflows = ["check.yml", "design-readiness.yml"]
 runners = ["github"]
 too_long = "90m"
 
+# The measurements an agent may name to `run_tests`, each a table `[ci.measure.<name>]` named by the name the agent gives
+# it: a workflow the engine runs by hand on main's file, which uploads what it measured as a CSV file in an artifact. The
+# engine runs it in slices of rounds and after each judges every comparison of a side with the reference by the interval
+# of their ratios, round by round, until each piece is told apart or found within its resolution, or the time `too_long`
+# gives is used. The NUC has only the engine's jobs, so the engine holds it for each slice and the workflow waits for no
+# quiet and voids no round.
+[ci.measure.redis-bench]
+# What it measures, which an agent is told beside its name.
+about = """requests a second and p99 latency in milliseconds of firn's server on the NUC, for each piece \
+<test>-<depth>-<cpus>: a redis-benchmark test (`mset` and `get` by default; the tests of `redis-bench.sh compare` \
+list the others), the pipeline depth of the client and the number of server CPUs. The sides are the commit the change \
+began from (`base`), its image run again (`base-twin`, the noise) and the commit measured (`head`); a piece of two server \
+CPUs may be limited by its client on a host of four cores, which `compare-limited.csv` of the run's artifact says \
+(`research/experiments/redis-bench/redis-bench.sh`)"""
+workflow = "redis-bench-measure.yml"
+# The machines it may run on, in the order of preference. Servers and clients take the host's physical cores but core 0,
+# so the NUC, which has four, leaves two cores of clients to one core of server and one to two.
+runners = ["nuc"]
+# How many cores the workflow times on: the physical cores but core 0 of the NUC, which servers and clients take.
+cores = 3
+# How long all the slices of one measurement may take together once each has started. A slice builds its sides' images
+# the first time only: the machine keeps each commit's image.
+too_long = "1h"
+# The names the rows give the sides; the reference each other side is compared with, the commit the change began from;
+# and its twin, the image of the reference run again, whose comparison is the run's own noise.
+sides = ["base", "base-twin", "head"]
+reference = "base"
+twin = "base-twin"
+# The part of the base's value that each metric that decides is judged to. The rate decides; the p99 is reported and
+# decides nothing, until a measurement has shown how much it swings.
+resolution = { rps = 0.02 }
+# The inputs the workflow is always given.
+inputs = { commit = "{commit}", base = "{base}", call = "{call}", runner = "{runner}", first = "{first}", rounds = "{rounds}", pieces = "{pieces}" }
+# The inputs an agent may set; one it does not set takes the workflow's default. What an agent gives holds only
+# letters, digits, spaces and `_-.,/:=+`.
+open = [
+  "seconds",
+  "tests",
+  "depths",
+  "cpus",
+  "aof",
+  "maxmemory",
+  "drivers",
+  "server_cpus",
+  "client_cpus",
+  "images_run",
+  "profile",
+  "profile_test",
+  "annotate",
+  "callers",
+  "c2c",
+  "sched_report",
+]
+# The artifact, and the CSV file in it, that hold what a slice measured.
+artifact = "measurement"
+file = "measurement.csv"
+# The columns of the file that hold a metric, each with its unit.
+metrics = { rps = "requests/s", p99_ms = "ms" }
+
 # firn merges its pull requests with a merge commit, as all of them so far. A work's branch is deleted once merged, its
 # commits being in main.
 [pull_request]

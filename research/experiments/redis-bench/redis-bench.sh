@@ -14,9 +14,8 @@
 #                                 building or starting any server
 #   sh redis-bench.sh placement-selftest
 #                                 check placement against fake Linux topology,
-#                                 the per-CPU busy reading, the set of other
-#                                 CPUs, the void decision and the control's
-#                                 verdict against a fake /proc/stat, without
+#                                 the per-CPU busy reading and the profiler's
+#                                 CPU against a fake /proc/stat, without
 #                                 building or starting any server
 #   sh redis-bench.sh suite       the correctness pass and the firn criteria:
 #                                 Redis 7.0's redis-benchmark default suite
@@ -41,34 +40,71 @@
 #                                 per available client core up to 16), each
 #                                 count with
 #                                 its own kept reference
-#   sh redis-bench.sh compare     prebuilt firn images against each other:
-#                                 IMAGES lists name=path pairs, one image may
-#                                 appear under two names as a noise control;
-#                                 each pass starts every image in turn, the
-#                                 order reversed on even passes, and runs
-#                                 COMPARE_TESTS (default mset set get; also
-#                                 xadd_maxlen and xrange_10 for streams, and
+#   sh redis-bench.sh compare     one slice of a measurement of prebuilt firn
+#                                 images against each other, as the engine of
+#                                 wf-agents runs it (wf-agents.toml,
+#                                 [ci.measure.redis-bench]): IMAGES lists
+#                                 name=path pairs, one image may appear under
+#                                 two names as a noise control; the pieces of
+#                                 the slice are measured in the rounds
+#                                 COMPARE_FIRST (default 1) to COMPARE_FIRST +
+#                                 COMPARE_ROUNDS - 1 (COMPARE_ROUNDS default
+#                                 1); a round starts every image in turn, the
+#                                 order reversed on even rounds, and measures
+#                                 each piece once on each. A piece is
+#                                 <test>-<depth>-<cpus>: one of COMPARE_TESTS
+#                                 (default mset get; also set, xadd_maxlen and
+#                                 xrange_10 for streams, and
 #                                 sismember, srem, hget and hdel on a set or
 #                                 hash of 100000 members filled outside the
 #                                 timed span, and zrange_100, zrangebyscore_100
 #                                 and zrank on a sorted set of about 100000
 #                                 members filled outside it; any other name is a
-#                                 redis-benchmark -t test) at each
-#                                 depth in COMPARE_DEPTHS (default 16 1) for
-#                                 COMPARE_SECONDS (default 10) each, on
-#                                 each server CPU count in COMPARE_CPUS (default 1 2), for
-#                                 COMPARE_PASSES passes (default 6); with PERF
-#                                 naming a perf executable it then records a
-#                                 flat profile of each image under
+#                                 redis-benchmark -t test) at one depth of
+#                                 COMPARE_DEPTHS (default 16 1) on one server
+#                                 CPU count of COMPARE_CPUS (default 1 2).
+#                                 COMPARE_PIECES names the pieces the slice
+#                                 measures, apart by spaces, each one of those
+#                                 the three lists make; empty names them all.
+#                                 Each client run lasts about COMPARE_SECONDS
+#                                 (default 3): the first image of IMAGES runs
+#                                 each piece once for 100000 times the depth
+#                                 requests (at most 1000000), and the request
+#                                 count of the piece, the same for every image
+#                                 in every round of the slice, is the rate it
+#                                 reached times COMPARE_SECONDS. Every image
+#                                 is checked for correct replies once on each
+#                                 server CPU count before the pieces are
+#                                 measured. The slice writes measurement.csv,
+#                                 side,round,piece,took,rps,p99_ms (side is the
+#                                 image's name; took is the client run's
+#                                 seconds, rps its requests over those
+#                                 seconds), and phases.csv,
+#                                 stage,seconds, of every stage of the slice
+#                                 (verify, pilot, round-<n>, profile).
+#                                 compare-limited.csv has one
+#                                 side,round,piece,client_busy_mean,
+#                                 client_limited row per sample: the mean busy
+#                                 fraction over the client CPUs, and 1 when it
+#                                 is above 0.90, which marks the cell
+#                                 client-limited, and compare-cpu.csv one
+#                                 side,round,piece,cpu,role,busy,user,system
+#                                 row per server and client CPU, both from
+#                                 /proc/stat where it exists. The run takes the
+#                                 whole machine as the engine leaves it: it
+#                                 reads no CPU it does not use and waits for
+#                                 none.
+#                                 With PERF naming a perf executable, and only in the
+#                                 slice whose first round is 1, it then
+#                                 records a flat profile of each image under
 #                                 COMPARE_PROFILE (default mset at depth 16),
 #                                 cycles and retired instructions side by side
 #                                 (profile-*.txt holds one table of each, from
 #                                 perf report), and with PERF_C2C set a perf c2c
 #                                 report of the cache lines cores contend for;
-#                                 every perf command runs on PERF_CPU;
-#                                 it records each server, client and other
-#                                 CPU's busy fraction per sample, from
-#                                 /proc/stat, which it needs; each image
+#                                 every perf command runs on PERF_CPU, the
+#                                 lowest online CPU outside SERVER_CPUS and
+#                                 CLIENT_CPUS. Each image
 #                                 runs with as many Whitefoot drivers as server
 #                                 CPUs, or IMAGE_DRIVERS when it is set
 #                                 with COMPARE_MAXMEMORY set to a byte count
@@ -92,56 +128,16 @@
 #                                 aof_enabled=<n>, or the run fails; the run
 #                                 records setting,aof=true (false otherwise)
 #                                 in its output and in host.txt
-#                                 with COMPARE_REFERENCE=true Redis 7.2.16
-#                                 (redis-server, whose version is checked) is
-#                                 measured as one more line named reference,
-#                                 started after the images, with the append-only
-#                                 file on (appendfsync everysec, a fresh
-#                                 directory stop removes) when COMPARE_AOF=true;
-#                                 the run records setting,reference=true (false
-#                                 otherwise) in its output and in host.txt
 #                                 the lrange_* tests fill their list outside the
 #                                 timed span and send LRANGE themselves, since
-#                                 redis-benchmark's own fill would be timed;
-#                                 summary.py ratios compares two images' passes
-#                                 in compare.csv, with a twin as the noise,
-#                                 leaving out the attempts compare-void.csv lists
-#
-# The void rule of compare mode. Other jobs run on the shared machine, so a
-# comparison reads the CPUs it does not use. PERF_CPU is the lowest online CPU
-# (of /proc/stat) outside SERVER_CPUS and CLIENT_CPUS and takes the profiler;
-# the other CPUs are every online CPU outside those three lists. Each client
-# run's mean busy fraction over the other CPUs is kept in compare-runs.csv
-# (cpus,line,attempt,kind,test,depth,start,end,other_busy; start and end in
-# epoch seconds around the client run, kind pass or profile), decided before
-# any result is read and without looking at results:
-#   threshold  COMPARE_OTHER_BUSY_MAX (default 0.05), a reading above it is busy.
-#   control    before the images start, the other CPUs are read for 2 s, two
-#              busy loops are started on two of them and they are read for 2 s
-#              again (compare-control.csv); the run fails unless the loaded
-#              reading is above the threshold and above the idle one by at
-#              least half of loops/other CPUs, the rise the loops make, or if
-#              there is no other CPU. summary.py selftest also runs first.
-#   passes     a pass attempt is void when any of its runs read above the
-#              threshold; it stays in compare.csv, is listed in
-#              compare-void.csv and is run again. compare.csv's pass column
-#              numbers the attempts; an attempt's image order follows the number
-#              of the clean pass it would become (odd forward, even reversed),
-#              so a replacement runs in the order of the attempt it replaces.
-#              Attempts go on until COMPARE_PASSES are clean or
-#              COMPARE_DEADLINE_MINUTES (default 115) after the session began.
-#   waiting    before each attempt, and before each control, the other CPUs are
-#              read for 2 s; while above the threshold the run waits 10 s and
-#              reads again, at most COMPARE_WAIT_MAX seconds (default 600) for
-#              one wait and COMPARE_WAIT_BUDGET seconds (default 2700) for all
-#              of a session; then it goes on and the void rule decides.
-#   profiles   each profiled run waits the same way, at most
-#              COMPARE_PROFILE_WAIT_MAX seconds (default 120); one that reads
-#              above the threshold is run once more, and one that again reads
-#              above it, or has no time to be repeated, is listed in
-#              profile-void.csv. From COMPARE_PROFILE_DEADLINE_MINUTES (default
-#              140) after the session began a profiled run neither waits nor is
-#              repeated.
+#                                 redis-benchmark's own fill would be timed
+#   sh redis-bench.sh compare-selftest
+#                                 check the slice against stand-ins for the
+#                                 servers and the client, on a fake four-core
+#                                 topology: which rounds, pieces and sides it
+#                                 runs and in what order, the rows and the
+#                                 phases it writes, the one pilot, and that it
+#                                 profiles only when asked
 #   sh redis-bench.sh workloads   the deployment-performance investigation's
 #                                 std-only Rust client, built offline with
 #                                 cargo in release mode; Redis and firn, each
@@ -317,8 +313,9 @@
 #
 # firn is built with the options FIRN_LINK names, --full-lto when it is unset;
 # the records before the quick mode built it with none. The redis-bench
-# workflow (.github/workflows/redis-bench.yml) runs compare, scale and workloads
-# modes on the owner's i9-14900K.
+# workflow (.github/workflows/redis-bench.yml) runs compare as the engine's
+# declared measurement on the NUC, and scale and workloads on the owner's
+# i9-14900K.
 #
 # BASELINE_ROOT, when set, is a worktree of the revision before expiry with its
 # compiler built; its subset is measured as the baseline lines of Experiment 8.
@@ -608,8 +605,7 @@ placement_for_count() {
 # (user and nice) and the kernel share (system, irq and softirq), since a
 # thread spinning through sched_yield shows as kernel time. Prints
 # cpu,role,busy,user,system for each CPU of the two comma-separated lists in
-# turn, and then, for an optional fifth argument, of the other CPUs, as role
-# other; a list may be empty.
+# turn; a list may be empty.
 cpu_busy() {
     python3 - "$@" <<'PY'
 import sys
@@ -626,7 +622,7 @@ def ticks(path):
 
 try:
     before, after = ticks(sys.argv[1]), ticks(sys.argv[2])
-    lists = (("server", sys.argv[3]), ("client", sys.argv[4]), ("other", sys.argv[5] if len(sys.argv) > 5 else ""))
+    lists = (("server", sys.argv[3]), ("client", sys.argv[4]))
     for role, cpus in lists:
         for cpu in (int(x) for x in cpus.split(",") if x):
             if cpu not in before or cpu not in after:
@@ -671,82 +667,26 @@ work_limited() {
         END { if (!ok) { print "work_limited: no client_work_fraction" > "/dev/stderr"; exit 1 } }' "$1"
 }
 
-# The CPUs a comparison does not use, from the CPU lines of the copy of
-# /proc/stat in <file>, which lists the online CPUs: with <what> perf, the
-# lowest online CPU outside <server CPUs> and <client CPUs>, where the profiler
-# runs; with <what> other, the rest of the CPUs outside them as a comma-
-# separated list, empty when the profiler's CPU is the only one left. Fails
-# when no online CPU is left.
-other_cpus_of() {
-    awk -v servers="$2" -v clients="$3" -v want="$4" '
+# The CPU a profiler runs on: the lowest online CPU outside <server CPUs> and
+# <client CPUs>, from the CPU lines of the copy of /proc/stat in <file>, which
+# lists the online CPUs. Fails when no online CPU is left.
+profiler_cpu_of() {
+    awk -v servers="$2" -v clients="$3" '
         BEGIN {
             n = split(servers "," clients, used, ",")
             for (i = 1; i <= n; i++) if (used[i] != "") taken[used[i] + 0] = 1
         }
         $1 ~ /^cpu[0-9]+$/ {
             cpu = substr($1, 4) + 0
-            if (!(cpu in taken)) free[++count] = cpu
+            if (!(cpu in taken) && (!found || cpu < lowest)) { lowest = cpu; found = 1 }
         }
         END {
-            if (count == 0) {
-                print "other_cpus_of: no online CPU outside the server and client CPUs" > "/dev/stderr"
+            if (!found) {
+                print "profiler_cpu_of: no online CPU outside the server and client CPUs" > "/dev/stderr"
                 exit 1
             }
-            for (i = 2; i <= count; i++) {
-                for (j = i; j > 1 && free[j - 1] > free[j]; j--) {
-                    swap = free[j]; free[j] = free[j - 1]; free[j - 1] = swap
-                }
-            }
-            if (want == "perf") { print free[1]; exit 0 }
-            list = ""
-            for (i = 2; i <= count; i++) list = list (i > 2 ? "," : "") free[i]
-            print list
+            print lowest
         }' "$1"
-}
-
-# The mean busy fraction over the other CPUs, to four decimals, from
-# cpu_busy's output in <file>; fails when it holds no other CPU.
-other_busy() {
-    awk -F, '$2 == "other" { sum += $3; count++ }
-        END {
-            if (count == 0) { print "other_busy: no other CPU" > "/dev/stderr"; exit 1 }
-            printf "%.4f\n", sum / count
-        }' "$1"
-}
-
-# Whether the reading <reading> is busy: above <limit>, never at it.
-above_threshold() {
-    awk -v reading="$1" -v limit="$2" 'BEGIN { exit !(reading + 0 > limit + 0) }'
-}
-
-# Whether an attempt is void. Of the rows of <runs file> (compare-runs.csv)
-# with this CPU count, kind and attempt it prints the number of runs, how many
-# read above <limit> and the highest reading; it exits 0 when any run did, 1
-# when none did and 2 when the file has no run of the attempt.
-attempt_void() {
-    awk -F, -v cpus="$2" -v kind="$3" -v attempt="$4" -v limit="$5" '
-        $1 == cpus && $4 == kind && $3 == attempt {
-            runs++
-            if ($9 + 0 > limit + 0) above++
-            if ($9 + 0 > max) max = $9 + 0
-        }
-        END {
-            printf "%d %d %.4f\n", runs, above, max
-            if (runs == 0) exit 2
-            exit !(above > 0)
-        }' "$1"
-}
-
-# Whether the control held: with <loops> busy loops on as many of <others>
-# other CPUs, the loaded reading is above <limit> and above the idle one by at
-# least half of loops/others, the rise the loops make. It fails without a
-# loop or without another CPU, which would read nothing.
-control_verdict() {
-    awk -v idle="$1" -v loaded="$2" -v limit="$3" -v loops="$4" -v others="$5" 'BEGIN {
-        if (others + 0 < 1 || loops + 0 < 1) exit 1
-        rise = loops / others
-        exit !(loaded + 0 > limit + 0 && loaded - idle >= rise / 2)
-    }'
 }
 
 placement_selftest() (
@@ -910,9 +850,8 @@ placement_selftest() (
         echo "placement-selftest: cpu_busy accepted a CPU /proc/stat lacks" >&2
         exit 1
     }
-    # The other CPUs, from a 32-CPU /proc/stat: servers 2,4 and clients 16-31
-    # leave CPU 0 to the profiler and 1,3,5-15 as the other CPUs, the server
-    # cores' sibling threads 3 and 5 among them.
+    # The profiler's CPU, from a 32-CPU /proc/stat: servers 2,4 and clients
+    # 16-31 leave CPU 0 to the profiler.
     {
         printf 'cpu  0 0 0 3200 0 0 0 0 0 0\n'
         cpu=0
@@ -923,110 +862,423 @@ placement_selftest() (
         printf 'intr 0\nctxt 0\n'
     } >"$fixture/stat32"
     clients=$(seq -s, 16 31)
-    actual=$(other_cpus_of "$fixture/stat32" 2,4 "$clients" perf)
+    actual=$(profiler_cpu_of "$fixture/stat32" 2,4 "$clients")
     [ "$actual" = 0 ] || {
         echo "placement-selftest: the profiler's CPU was '$actual', expected 0" >&2
         exit 1
     }
-    actual=$(other_cpus_of "$fixture/stat32" 2,4 "$clients" other)
-    [ "$actual" = 1,3,5,6,7,8,9,10,11,12,13,14,15 ] || {
-        echo "placement-selftest: the other CPUs were '$actual'" >&2
-        exit 1
-    }
-    # Only the profiler's CPU left: no other CPU. None left: a failure.
-    actual=$(other_cpus_of "$fixture/stat32" "$(seq -s, 0 6)" "$(seq -s, 8 31)" perf)
+    # Only one CPU left: it is the profiler's. None left: a failure.
+    actual=$(profiler_cpu_of "$fixture/stat32" "$(seq -s, 0 6)" "$(seq -s, 8 31)")
     [ "$actual" = 7 ] || {
         echo "placement-selftest: the lone remaining CPU was '$actual', expected 7" >&2
         exit 1
     }
-    actual=$(other_cpus_of "$fixture/stat32" "$(seq -s, 0 6)" "$(seq -s, 8 31)" other)
-    [ -z "$actual" ] || {
-        echo "placement-selftest: other CPUs '$actual' with only the profiler's left" >&2
-        exit 1
-    }
     status=0
-    other_cpus_of "$fixture/stat32" "$(seq -s, 0 15)" "$clients" perf >/dev/null 2>"$fixture/stderr" || status=$?
+    profiler_cpu_of "$fixture/stat32" "$(seq -s, 0 15)" "$clients" >/dev/null 2>"$fixture/stderr" || status=$?
     [ "$status" = 1 ] && grep -q 'no online CPU outside' "$fixture/stderr" || {
-        echo "placement-selftest: other_cpus_of accepted a machine with no CPU left" >&2
+        echo "placement-selftest: profiler_cpu_of accepted a machine with no CPU left" >&2
         exit 1
     }
-    # The other role of cpu_busy, from the fixtures above: cpu1 idle and cpu2
-    # half busy read 0.2500 together; without the role there is no reading.
-    cpu_busy "$fixture/stat-before" "$fixture/stat-after" 0 '' 1,2 >"$fixture/other-busy"
-    actual=$(other_busy "$fixture/other-busy")
-    [ "$actual" = 0.2500 ] || {
-        echo "placement-selftest: other_busy gave '$actual', expected 0.2500" >&2
+    # The roles of cpu_busy's two lists.
+    cpu_busy "$fixture/stat-before" "$fixture/stat-after" 0 1,2 >"$fixture/roles"
+    [ "$(grep -c ',server,' "$fixture/roles")" = 1 ] && [ "$(grep -c ',client,' "$fixture/roles")" = 2 ] || {
+        echo "placement-selftest: cpu_busy did not name the roles of its two lists" >&2
         exit 1
     }
-    [ "$(grep -c ',other,' "$fixture/other-busy")" = 2 ] && [ "$(grep -c ',server,' "$fixture/other-busy")" = 1 ] || {
-        echo "placement-selftest: cpu_busy did not name the roles of its three lists" >&2
-        exit 1
-    }
-    cpu_busy "$fixture/stat-before" "$fixture/stat-after" 0 1,2 >"$fixture/no-other"
-    status=0
-    other_busy "$fixture/no-other" >/dev/null 2>"$fixture/stderr" || status=$?
-    [ "$status" = 1 ] && grep -q 'no other CPU' "$fixture/stderr" || {
-        echo "placement-selftest: other_busy accepted a reading with no other CPU" >&2
-        exit 1
-    }
-    # A reading is busy above the threshold and not at it.
-    for pair in '0.0501 1' '0.0500 0' '0.0000 0' '0.2000 1'; do
-        set -- $pair
-        status=0
-        above_threshold "$1" 0.05 || status=1
-        [ "$status" = "$((1 - $2))" ] || {
-            echo "placement-selftest: above_threshold read $1 against 0.05 wrongly" >&2
-            exit 1
-        }
-    done
-    # An attempt is void when any run of its kind, in its CPU count, read
-    # above the threshold: attempt 1 has readings 0.0100 and 0.0500 (not void),
-    # attempt 2 has 0.0200 and 0.0501 (void); the profiled run of attempt 1
-    # read 0.2000 and does not make the pass void; four CPUs' attempt 3 read
-    # 0.9000 and two CPUs' has no run.
-    printf '%s\n' cpus,line,attempt,kind,test,depth,start,end,other_busy \
-        2,a,1,pass,hset,16,100,105,0.0100 2,b,1,pass,hset,16,106,111,0.0500 \
-        2,a,2,pass,hset,16,200,205,0.0200 2,b,2,pass,hset,16,206,211,0.0501 \
-        2,a,1,profile,hset,16,300,305,0.2000 4,a,3,pass,hset,16,400,405,0.9000 >"$fixture/runs.csv"
-    expect_void() {
-        status=0
-        actual=$(attempt_void "$fixture/runs.csv" "$2" "$3" "$4" 0.05) || status=$?
-        [ "$status" = "$1" ] && [ "$actual" = "$5" ] || {
-            echo "placement-selftest: attempt_void gave status $status '$actual' for cpus $2 $3 $4, expected $1 '$5'" >&2
-            exit 1
-        }
-    }
-    expect_void 1 2 pass 1 '2 0 0.0500'
-    expect_void 0 2 pass 2 '2 1 0.0501'
-    expect_void 0 2 profile 1 '1 1 0.2000'
-    expect_void 0 4 pass 3 '1 1 0.9000'
-    expect_void 2 2 pass 3 '0 0 0.0000'
-    # The control holds when two loops on two of 13 other CPUs (a rise of
-    # 0.1538) take the reading above the threshold and well above the idle one;
-    # not at the threshold even when the rise of one loop is there, not with a
-    # rise that the loops do not explain, not without a loop or without another
-    # CPU.
-    expect_control() {
-        status=0
-        control_verdict "$2" "$3" 0.05 "$4" "$5" || status=1
-        [ "$status" = "$1" ] || {
-            echo "placement-selftest: control_verdict gave status $status for idle $2 loaded $3 loops $4 others $5, expected $1" >&2
-            exit 1
-        }
-    }
-    expect_control 0 0.0100 0.1700 2 13
-    expect_control 1 0.0100 0.0500 1 13
-    expect_control 0 0.0100 0.0501 1 13
-    expect_control 1 0.0400 0.0450 2 13
-    expect_control 1 0.0600 0.0700 2 13
-    expect_control 1 0.0100 0.1700 0 13
-    expect_control 1 0.0100 0.1700 2 0
-    expect_control 0 0.0100 0.3000 1 2
     echo 'placement-selftest: passed'
 )
 
 if [ "${1:-}" = placement-selftest ]; then
     placement_selftest
+    exit 0
+fi
+
+# The slice of a measurement that compare runs, and its test. These come before
+# the dispatch of the self-tests, which stand in for the functions of the
+# server and the client that are defined later.
+
+# The start and verify argument of a compare line: its image.
+compare_arg() {
+    echo "image-$1"
+}
+
+# A setting of the run, in its output and in host.txt.
+record_setting() {
+    echo "setting,$1"
+    if [ -f "$OUT/host.txt" ]; then
+        echo "setting,$1" >>"$OUT/host.txt"
+    fi
+}
+
+# The seconds of a stage of the slice, to phases.csv: phase_begin starts the
+# clock and phase_end <stage> writes the stage's row.
+phase_begin() {
+    phase_began=$(date +%s%N)
+}
+phase_end() {
+    awk -v stage="$1" -v began="$phase_began" -v now="$(date +%s%N)" \
+        'BEGIN { printf "%s,%.1f\n", stage, (now - began) / 1e9 }' >>"$OUT/phases.csv"
+}
+
+# Every piece of a slice, <test>-<depth>-<cpus>, one to a line: the server CPU
+# counts of COMPARE_CPUS, in each of them the tests of COMPARE_TESTS, in each of
+# them the depths of COMPARE_DEPTHS.
+compare_universe() {
+    for universe_cpus in ${COMPARE_CPUS:-1 2}; do
+        for universe_test in ${COMPARE_TESTS:-mset get}; do
+            for universe_depth in ${COMPARE_DEPTHS:-16 1}; do
+                echo "$universe_test-$universe_depth-$universe_cpus"
+            done
+        done
+    done
+}
+
+# The pieces the slice measures, in the order of compare_universe: those
+# COMPARE_PIECES names, or every piece where it names none. A name that is no
+# piece fails.
+compare_selected() {
+    selected_all=$(compare_universe)
+    if [ -z "${COMPARE_PIECES:-}" ]; then
+        echo "$selected_all"
+        return 0
+    fi
+    for selected_name in $COMPARE_PIECES; do
+        case "
+$selected_all
+" in
+            *"
+$selected_name
+"*) ;;
+            *)
+                echo "compare: no piece named $selected_name; the pieces are: $(echo $selected_all)" >&2
+                return 1
+                ;;
+        esac
+    done
+    echo "$selected_all" | while read -r selected_piece; do
+        case " $COMPARE_PIECES " in
+            *" $selected_piece "*) echo "$selected_piece" ;;
+        esac
+    done
+}
+
+# Places the server and the client CPUs for <server CPUs>, as many client
+# threads as the host has CPUs left, at most 16.
+compare_place() {
+    place_clients=$(($(nproc) - $1))
+    [ "$place_clients" -ge 1 ] || place_clients=1
+    [ "$place_clients" -le 16 ] || place_clients=16
+    placement_for_count "$1" "$place_clients" || {
+        echo "compare: no placement for $1 server CPUs" >&2
+        return 1
+    }
+}
+
+# One client run of a piece against the started server, <name> <round> <piece>
+# <requests>: its row of measurement.csv, with the run's seconds, and, with
+# cpu_record set, its rows of compare-limited.csv and compare-cpu.csv.
+compare_sample() {
+    sample_rest=${3%-*}
+    sample_cpus=${3##*-}
+    sample_depth=${sample_rest##*-}
+    sample_test=${sample_rest%-*}
+    sample=$(compare_client "$sample_test" "$sample_depth" "$4") || return 1
+    IFS=, read -r sample_rate sample_us sample_p50 sample_p99 <<SAMPLE
+$sample
+SAMPLE
+    case $sample_rate,$sample_p99 in
+        [0-9]*,[0-9]*) ;;
+        *)
+            echo "compare: $3 gave no reading: '$sample'" >&2
+            return 1
+            ;;
+    esac
+    read -r sample_begin sample_end <"$OUT/compare-times" || return 1
+    awk -v row="$1,$2,$3" -v b="$sample_begin" -v e="$sample_end" -v rate="$sample_rate" -v p99="$sample_p99" \
+        'BEGIN { printf "%s,%.3f,%s,%s\n", row, (e - b) / 1e9, rate, p99 }' >>"$OUT/measurement.csv"
+    if [ -n "$cpu_record" ]; then
+        cpu_busy "$OUT/compare-stat-before" "$OUT/compare-stat-after" "$SERVER_CPUS" "$CLIENT_CPUS" >"$OUT/compare-busy" || return 1
+        sample_limited=$(client_limited "$OUT/compare-busy") || return 1
+        echo "$1,$2,$3,$sample_limited" >>"$OUT/compare-limited.csv"
+        awk -v key="$1,$2,$3" '{ print key "," $0 }' "$OUT/compare-busy" >>"$cpu_record"
+    fi
+}
+
+# The profiler's runs, after the rounds of a slice: on each server CPU count of
+# the pieces, each image under perf record for the profile list's tests, and
+# with PERF_C2C set under perf c2c too. The size of each run is its piece's.
+compare_profile() {
+    for n in $counts; do
+        compare_place "$n" || return 1
+        PERF_CPU=$(profiler_cpu_of "${PROC_STAT:-/proc/stat}" "$SERVER_CPUS" "$CLIENT_CPUS") || return 1
+        record_setting "profiler-cpu=$PERF_CPU,cpus=$n"
+        echo "${COMPARE_PROFILE:-mset 16}" | tr ';' '\n' >"$OUT/compare-profile-list"
+        while read -r ptest pdepth; do
+            test -n "$ptest" || continue
+            requests=$(awk -v piece="$ptest-$pdepth-$n" '$1 == piece { print $2 }' "$OUT/compare-sizes-$n")
+            test -n "$requests" || { echo "skip,profile,$ptest $pdepth not measured on $n server CPUs"; continue; }
+            for name in $names; do
+                profile_image "$name" "$ptest" "$pdepth" "$requests" || return 1
+                # With PERF_C2C set, a second run of the same test records
+                # perf c2c's load and store samples, which name the cache
+                # lines several cores write and read in turn.
+                if [ -n "${PERF_C2C:-}" ]; then
+                    start "$(compare_arg "$name")"
+                    taskset -c "$PERF_CPU" "$PERF" c2c record -p "$server" -o "$OUT/c2c-$name-$n-$ptest.data" >/dev/null 2>&1 &
+                    recorder=$!
+                    sleep 1
+                    compare_client "$ptest" "$pdepth" "$requests" | sed "s/^/c2c,$name,$n,$ptest,/"
+                    kill -INT "$recorder"
+                    wait "$recorder" || true
+                    stop
+                    taskset -c "$PERF_CPU" "$PERF" c2c report -i "$OUT/c2c-$name-$n-$ptest.data" --stdio --full-symbols \
+                        >"$OUT/c2c-$name-$n-$ptest.txt" 2>&1 || true
+                    rm -f "$OUT/c2c-$name-$n-$ptest.data"
+                fi
+            done
+        done <"$OUT/compare-profile-list"
+    done
+}
+
+# The slice of a measurement: the rounds COMPARE_FIRST to COMPARE_FIRST +
+# COMPARE_ROUNDS - 1 of the pieces compare_selected gives, on the images
+# IMAGES names, into measurement.csv and phases.csv (see the header).
+compare_slice() {
+    first=${COMPARE_FIRST:-1}
+    rounds=${COMPARE_ROUNDS:-1}
+    seconds=${COMPARE_SECONDS:-3}
+    for number in "$first" "$rounds"; do
+        case $number in
+            ''|*[!0-9]*|0*) echo "COMPARE_FIRST and COMPARE_ROUNDS must be whole numbers above 0, not '$number'" >&2; return 1 ;;
+        esac
+    done
+    case $seconds in
+        ''|*[!0-9]*|0*) echo "COMPARE_SECONDS must be a whole number above 0, not '$seconds'" >&2; return 1 ;;
+    esac
+    compare_selected >"$OUT/compare-pieces" || return 1
+    test -s "$OUT/compare-pieces" || { echo "compare: no piece to measure" >&2; return 1; }
+    names=
+    for pair in $IMAGES; do
+        names="$names ${pair%%=*}"
+    done
+    test -n "$names" || { echo "compare: IMAGES names no image" >&2; return 1; }
+    reversed=$(echo $names | tr ' ' '\n' | awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) printf "%s ", a[i] }')
+    counts=$(awk -F- '!seen[$NF]++ { print $NF }' "$OUT/compare-pieces")
+    echo 'side,round,piece,took,rps,p99_ms' >"$OUT/measurement.csv"
+    # The workflow has stamped its own stages there already.
+    [ -f "$OUT/phases.csv" ] || echo 'stage,seconds' >"$OUT/phases.csv"
+    for n in $counts; do
+        awk -F- -v n="$n" '$NF == n' "$OUT/compare-pieces" >"$OUT/compare-pieces-$n"
+    done
+
+    # Each image replies correctly on each server CPU count. A twin is the
+    # image of its stem again, which its stem's check covers.
+    phase_begin
+    for n in $counts; do
+        compare_place "$n" || return 1
+        for name in $names; do
+            case $name in *-twin) continue ;; esac
+            verify "$(compare_arg "$name")" || return 1
+        done
+    done
+    phase_end verify
+
+    # The request count of each piece, from the first image's rate over a short
+    # run, shared by every image in every round of the slice.
+    pilot=${names# }
+    pilot=${pilot%% *}
+    phase_begin
+    for n in $counts; do
+        compare_place "$n" || return 1
+        : >"$OUT/compare-sizes-$n"
+        start "$(compare_arg "$pilot")"
+        while read -r piece; do
+            pilot_rest=${piece%-*}
+            pilot_depth=${pilot_rest##*-}
+            pilot_test=${pilot_rest%-*}
+            pilot_requests=$((pilot_depth * 100000))
+            [ "$pilot_requests" -le 1000000 ] || pilot_requests=1000000
+            pilot_rate=$(compare_client "$pilot_test" "$pilot_depth" "$pilot_requests" | cut -d, -f1)
+            case $pilot_rate in
+                ''|*[!0-9]*) echo "compare: the pilot of $piece gave no rate: '$pilot_rate'" >&2; return 1 ;;
+            esac
+            echo "$piece $(awk -v r="$pilot_rate" -v s="$seconds" 'BEGIN { n = int(r * s); print (n < 1000 ? 1000 : n) }')" \
+                >>"$OUT/compare-sizes-$n"
+        done <"$OUT/compare-pieces-$n"
+        stop
+    done
+    phase_end pilot
+
+    round=$first
+    while [ "$round" -lt $((first + rounds)) ]; do
+        order=$names
+        if [ $((round % 2)) -eq 0 ]; then
+            order=$reversed
+        fi
+        phase_begin
+        for n in $counts; do
+            compare_place "$n" || return 1
+            for name in $order; do
+                start "$(compare_arg "$name")"
+                while read -r piece requests; do
+                    compare_sample "$name" "$round" "$piece" "$requests" || return 1
+                done <"$OUT/compare-sizes-$n"
+                stop
+                if [ -f "$OUT/server.log" ]; then
+                    cp "$OUT/server.log" "$OUT/compare-server-$name-$n-$round.txt"
+                fi
+            done
+        done
+        phase_end "round-$round"
+        round=$((round + 1))
+    done
+
+    # A profile is kept once for a measurement, by the slice that starts it.
+    if [ -n "${PERF:-}" ] && [ "$first" -eq 1 ]; then
+        phase_begin
+        compare_profile || return 1
+        phase_end profile
+    fi
+}
+
+compare_selftest() (
+    fixture=$(mktemp -d)
+    trap 'rm -rf "$fixture"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    export SYSFS_ROOT="$fixture/sys"
+    unset SERVER_CPU_LIST CLIENT_CPU_LIST COMPARE_PIECES COMPARE_FIRST COMPARE_ROUNDS COMPARE_SECONDS \
+        COMPARE_TESTS COMPARE_DEPTHS COMPARE_CPUS COMPARE_PROFILE PERF PERF_C2C
+    cpu_record=
+    # The NUC's topology: four cores of two threads, the second threads
+    # numbered after the first.
+    cpu=0
+    while [ "$cpu" -lt 8 ]; do
+        core=$((cpu % 4))
+        topology="$SYSFS_ROOT/devices/system/cpu/cpu$cpu/topology"
+        mkdir -p "$topology"
+        echo "$core" >"$topology/core_id"
+        echo "$core,$((core + 4))" >"$topology/thread_siblings_list"
+        cpu=$((cpu + 1))
+    done
+    # The CPU lines of /proc/stat of that host, for the profiler's CPU.
+    PROC_STAT="$fixture/stat"
+    export PROC_STAT
+    cpu=0
+    while [ "$cpu" -lt 8 ]; do
+        printf 'cpu%s 0 0 0 100 0 0 0 0 0 0\n' "$cpu"
+        cpu=$((cpu + 1))
+    done >"$PROC_STAT"
+    OUT="$fixture/out"
+    mkdir -p "$OUT"
+    calls="$fixture/calls"
+    IMAGES='base=/images/base head=/images/head base-twin=/images/base'
+    nproc() { echo 8; }
+    # Stand-ins: each records what it was asked and answers as the real one
+    # does. A client run lasts two seconds and reads 2000 requests a second.
+    current=
+    start() { current=$1; echo "start $1 server=$SERVER_CPUS client=$CLIENT_CPUS" >>"$calls"; }
+    stop() { echo "stop $current" >>"$calls"; }
+    verify() { echo "verify $1 server=$SERVER_CPUS" >>"$calls"; }
+    compare_client() {
+        echo "client $current $1 $2 $3" >>"$calls"
+        echo '1000000000 3000000000' >"$OUT/compare-times"
+        echo '2000,1.5,0.4,0.9'
+    }
+    profile_image() { echo "profile $1 $2 $3 $4 cpu=$PERF_CPU" >>"$calls"; }
+    fail_slice() {
+        echo "compare-selftest: $1" >&2
+        exit 1
+    }
+    expect_equal() {
+        [ "$1" = "$2" ] || fail_slice "$3: expected '$2', got '$1'"
+    }
+    fresh() {
+        rm -f "$calls" "$OUT"/*.csv "$OUT"/compare-*
+        : >"$calls"
+    }
+
+    # Rounds 7 and 8 of the default pieces: eight pieces, three sides.
+    fresh
+    (COMPARE_FIRST=7 COMPARE_ROUNDS=2; compare_slice) >"$fixture/stdout" 2>"$fixture/stderr" || {
+        cat "$fixture/stderr" >&2
+        fail_slice 'the default slice failed'
+    }
+    csv="$OUT/measurement.csv"
+    expect_equal "$(head -1 "$csv")" 'side,round,piece,took,rps,p99_ms' 'the header'
+    expect_equal "$(tail -n +2 "$csv" | wc -l | tr -d ' ')" 48 'the rows of two rounds of eight pieces and three sides'
+    expect_equal "$(tail -n +2 "$csv" | cut -d, -f1-3 | sort | uniq -d | wc -l | tr -d ' ')" 0 'a side, round and piece repeated'
+    expect_equal "$(tail -n +2 "$csv" | cut -d, -f3 | sort -u | tr '\n' ' ')" \
+        'get-1-1 get-1-2 get-16-1 get-16-2 mset-1-1 mset-1-2 mset-16-1 mset-16-2 ' 'the default pieces'
+    expect_equal "$(tail -n +2 "$csv" | cut -d, -f2 | sort -u | tr '\n' ' ')" '7 8 ' 'the rounds'
+    expect_equal "$(tail -n +2 "$csv" | awk -F, '$2 == 7 { print $1 }' | uniq | tr '\n' ' ')" \
+        'base head base-twin base head base-twin ' 'the order of the sides in round 7'
+    expect_equal "$(tail -n +2 "$csv" | awk -F, '$2 == 8 { print $1 }' | uniq | tr '\n' ' ')" \
+        'base-twin head base base-twin head base ' 'the order of the sides in round 8'
+    expect_equal "$(tail -n +2 "$csv" | head -1)" 'base,7,mset-16-1,2.000,2000,0.9' 'the first row'
+    # Each image replies correctly once on each server CPU count, the twin
+    # through its stem; the pilot runs only on the first image, once for each
+    # piece, and every round of every image runs the request count it gives
+    # (2000 a second for 3 seconds).
+    expect_equal "$(grep -c '^verify' "$calls")" 4 'the checks of the replies'
+    expect_equal "$(grep -c '^verify image-base-twin' "$calls")" 0 'a check of the twin'
+    expect_equal "$(grep -c '^client image-base ' "$calls")" 24 'the runs of the first image: eight of the pilot, sixteen of the rounds'
+    expect_equal "$(grep -c '^client image-head ' "$calls")" 16 'the runs of the second image'
+    expect_equal "$(grep -c '^client image-base-twin ' "$calls")" 16 'the runs of the twin'
+    expect_equal "$(grep '^client' "$calls" | awk '$5 == 6000' | wc -l | tr -d ' ')" 48 'the runs of the rounds all have the pilot'"'"'s request count'
+    expect_equal "$(grep '^client image-base ' "$calls" | head -8 | awk '{ print $5 }' | sort -u | tr '\n' ' ')" '100000 1000000 ' 'the requests of the pilot'
+    # The placement of the NUC: one server CPU leaves the other cores' threads
+    # to the client, two leave one core.
+    grep -q '^start image-base server=1 client=2,3,6,7$' "$calls" || fail_slice 'one server CPU was not placed on CPU 1 with clients on 2,3,6,7'
+    grep -q '^start image-head server=1,2 client=3,7$' "$calls" || fail_slice 'two server CPUs were not placed on 1,2 with clients on 3,7'
+    expect_equal "$(cut -d, -f1 "$OUT/phases.csv" | tr '\n' ' ')" 'stage verify pilot round-7 round-8 ' 'the stages'
+    awk -F, 'NR > 1 && $2 !~ /^[0-9]+(\.[0-9])?$/ { bad = 1 } END { exit bad }' "$OUT/phases.csv" || fail_slice 'a stage has no seconds'
+    # Nothing is profiled unless perf is named.
+    expect_equal "$(grep -c '^profile' "$calls")" 0 'a profile with no perf'
+
+    # The pieces a slice names are the ones it measures, apart from the rest.
+    fresh
+    (COMPARE_PIECES='get-1-2 mset-16-1'; compare_slice) >"$fixture/stdout" 2>"$fixture/stderr" || fail_slice 'a slice of two pieces failed'
+    expect_equal "$(tail -n +2 "$csv" | wc -l | tr -d ' ')" 6 'the rows of one round of two pieces'
+    expect_equal "$(tail -n +2 "$csv" | cut -d, -f3 | sort -u | tr '\n' ' ')" 'get-1-2 mset-16-1 ' 'the named pieces'
+    expect_equal "$(tail -n +2 "$csv" | cut -d, -f2 | sort -u | tr '\n' ' ')" '1 ' 'the round of a slice with no first'
+    expect_equal "$(grep -c '^verify' "$calls")" 4 'the checks of a slice of both counts'
+    (COMPARE_PIECES='mset-16-1'; compare_slice) >"$fixture/stdout" 2>"$fixture/stderr" || fail_slice 'a slice of one piece failed'
+    expect_equal "$(grep -c '^verify' "$calls")" 6 'the checks of a slice of one count, after the two before'
+    if (COMPARE_PIECES='set-16-1'; compare_slice) >"$fixture/stdout" 2>"$fixture/stderr"; then
+        fail_slice 'a piece that is none was measured'
+    fi
+    grep -q 'no piece named set-16-1' "$fixture/stderr" || fail_slice 'the piece that is none was not named'
+    if (COMPARE_ROUNDS=0; compare_slice) >"$fixture/stdout" 2>"$fixture/stderr"; then
+        fail_slice 'a slice of no round ran'
+    fi
+    # The tests, depths and server CPU counts make the pieces.
+    (COMPARE_TESTS='lrange_100'; COMPARE_DEPTHS=1; COMPARE_CPUS=2; compare_slice) >"$fixture/stdout" 2>"$fixture/stderr" || fail_slice 'a slice of another test failed'
+    expect_equal "$(tail -n +2 "$csv" | cut -d, -f3 | sort -u | tr '\n' ' ')" 'lrange_100-1-2 ' 'the piece of another test'
+
+    # perf is run by the slice that starts a measurement and no other.
+    fresh
+    (PERF=perf; COMPARE_PIECES='mset-16-1 mset-16-2'; compare_slice) >"$fixture/stdout" 2>"$fixture/stderr" || {
+        cat "$fixture/stderr" >&2
+        fail_slice 'a slice with perf failed'
+    }
+    expect_equal "$(grep -c '^profile' "$calls")" 6 'the profiles of three images on two server CPU counts'
+    grep -q '^profile base mset 16 6000 cpu=0$' "$calls" || fail_slice 'the profile was not run on CPU 0'
+    grep -q '^setting,profiler-cpu=0,cpus=1$' "$fixture/stdout" || fail_slice 'the profiler CPU was not recorded'
+    expect_equal "$(cut -d, -f1 "$OUT/phases.csv" | tr '\n' ' ')" 'stage verify pilot round-1 profile ' 'the stages of a slice with perf'
+    fresh
+    (PERF=perf; COMPARE_FIRST=7; compare_slice) >"$fixture/stdout" 2>"$fixture/stderr" || fail_slice 'a later slice with perf failed'
+    expect_equal "$(grep -c '^profile' "$calls")" 0 'a profile in a later slice'
+    # The stages the workflow stamped before the slice stay.
+    fresh
+    printf 'stage,seconds\nsetup,5\nbuild,9\n' >"$OUT/phases.csv"
+    (COMPARE_PIECES='mset-16-1'; compare_slice) >"$fixture/stdout" 2>"$fixture/stderr" || fail_slice 'a slice after stamped stages failed'
+    expect_equal "$(cut -d, -f1 "$OUT/phases.csv" | tr '\n' ' ')" 'stage setup build verify pilot round-1 ' 'the stages after the workflow'"'"'s'
+    echo 'compare-selftest: passed'
+)
+
+if [ "${1:-}" = compare-selftest ]; then
+    compare_selftest
     exit 0
 fi
 
@@ -1184,13 +1436,6 @@ start() {
             ;;
         reference-aof)
             ref_dir=$OUT
-            if [ "$MODE" = compare ]; then
-                # As for the images, a directory of its own that stop removes.
-                AOF_DIR="$OUT/aof-$PORT"
-                rm -rf "$AOF_DIR"
-                mkdir -p "$AOF_DIR"
-                ref_dir=$AOF_DIR
-            fi
             (registered; exec taskset -c "$SERVER_CPUS" redis-server --port "$PORT" --save "" \
                 --appendonly yes --appendfsync everysec --dir "$ref_dir" \
                 --timeout "${IDLE:-0}" --daemonize no \
@@ -1328,19 +1573,6 @@ start() {
 }
 
 AOF_DIR=
-# The start and verify argument of a compare line: the reference is Redis,
-# with the append-only file on when COMPARE_AOF=true; any other name is an image.
-compare_arg() {
-    if [ "$1" = reference ]; then
-        if [ "${COMPARE_AOF:-}" = true ]; then
-            echo reference-aof
-        else
-            echo reference
-        fi
-    else
-        echo "image-$1"
-    fi
-}
 stop() {
     kill "$server"
     wait "$server" 2>/dev/null || true
@@ -1674,7 +1906,7 @@ server_ticks() {
 # threads instead of one process per client CPU. With cpu_record set, it copies
 # /proc/stat to compare-stat-before and compare-stat-after just outside the
 # timed interval, for cpu_busy, and keeps the interval's start and end in
-# nanoseconds since the epoch in compare-times, for finish_run.
+# nanoseconds since the epoch in compare-times, for compare_sample.
 compare_client() {
     what="-t $1"
     case $1 in
@@ -1773,104 +2005,6 @@ compare_client() {
         }' "$OUT/compare-client.csv"
 }
 
-# The mean busy fraction of the other CPUs over <seconds>, read from /proc/stat.
-other_read() {
-    cat /proc/stat >"$OUT/other-stat-before"
-    sleep "$1"
-    cat /proc/stat >"$OUT/other-stat-after"
-    cpu_busy "$OUT/other-stat-before" "$OUT/other-stat-after" '' '' "$OTHER_CPUS" >"$OUT/other-busy" || return 1
-    other_busy "$OUT/other-busy"
-}
-
-# Waits until the other CPUs read at or below the threshold, reading them for 2 s
-# and then, while they are above it, waiting 10 s before the next reading: at
-# most <max> seconds. With <budget> yes the seconds waited also count against
-# the session's COMPARE_WAIT_BUDGET, and a wait that would pass it ends. The
-# last reading stays in wait_reading. Never call it from a pipeline: a failed
-# reading ends the run.
-wait_quiet() {
-    quiet_max=$1 quiet_budget=$2
-    quiet_began=$(date +%s)
-    quiet_waiting=
-    while :; do
-        wait_reading=$(other_read 2) || exit 1
-        above_threshold "$wait_reading" "$OTHER_BUSY_MAX" || break
-        quiet_waiting=yes
-        quiet_waited=$(($(date +%s) - quiet_began))
-        if [ "$quiet_waited" -ge "$quiet_max" ] ||
-            { [ "$quiet_budget" = yes ] && [ $((wait_spent + quiet_waited)) -ge "$WAIT_BUDGET" ]; }; then
-            echo "wait,gave up,other_busy=$wait_reading,waited=${quiet_waited}s"
-            break
-        fi
-        echo "wait,other_busy=$wait_reading,waited=${quiet_waited}s"
-        sleep 10
-    done
-    if [ -n "$quiet_waiting" ] && [ "$quiet_budget" = yes ]; then
-        wait_spent=$((wait_spent + $(date +%s) - quiet_began))
-    fi
-}
-
-# The control: the reading of the other CPUs must answer to a load that is known
-# to be there. After a wait for quiet, the other CPUs are read for 2 s idle,
-# then with a busy loop on each of the first two of them for 2 s again, and the
-# run fails unless control_verdict holds. Each loop ends by its pid, and by its
-# own limit of 30 s should this shell die.
-other_control() {
-    wait_quiet "$WAIT_MAX" yes
-    control_idle=$(other_read 2) || exit 1
-    set -- $(echo "$OTHER_CPUS" | tr ',' ' ')
-    control_others=$#
-    control_loop_cpus=$(echo "$OTHER_CPUS" | tr ',' ' ' | awk '{ print $1 (NF > 1 ? " " $2 : "") }')
-    control_loops=0
-    control_pids=
-    for control_cpu in $control_loop_cpus; do
-        taskset -c "$control_cpu" timeout 30 sh -c 'while :; do :; done' &
-        control_pids="$control_pids $!"
-        control_loops=$((control_loops + 1))
-    done
-    for control_pid in $control_pids; do
-        echo "control,loop $(taskset -cp "$control_pid" 2>&1 | tr '\n' ' ')"
-    done
-    control_loaded=$(other_read 2) || exit 1
-    kill $control_pids 2>/dev/null || true
-    wait $control_pids 2>/dev/null || true
-    control_result=failed
-    if control_verdict "$control_idle" "$control_loaded" "$OTHER_BUSY_MAX" "$control_loops" "$control_others"; then
-        control_result=held
-    fi
-    echo "$n,$control_idle,$control_loaded,$OTHER_BUSY_MAX,$control_loops,$control_others,$control_result" |
-        tee -a "$OUT/compare-control.csv"
-    if [ "$control_result" != held ]; then
-        echo "compare: the control failed: $control_loops busy loops on $control_loop_cpus of $control_others other CPUs read $control_loaded against $control_idle idle, the threshold being $OTHER_BUSY_MAX" >&2
-        exit 1
-    fi
-}
-
-# After a compare_client run: reads the run's per-CPU busy fractions from the
-# two copies of /proc/stat into compare-busy, sets run_other to the other CPUs'
-# mean and adds the run to compare-runs.csv as <kind> (pass or profile) of
-# <line>'s attempt, <test> at <depth>, with its start and end in epoch seconds.
-finish_run() {
-    cpu_busy "$OUT/compare-stat-before" "$OUT/compare-stat-after" "$SERVER_CPUS" "$CLIENT_CPUS" "$OTHER_CPUS" >"$OUT/compare-busy" || exit 1
-    run_other=$(other_busy "$OUT/compare-busy") || exit 1
-    read -r run_begin run_end <"$OUT/compare-times"
-    awk -v row="$n,$2,$3,$1,$4,$5" -v b="$run_begin" -v e="$run_end" -v other="$run_other" \
-        'BEGIN { printf "%s,%.3f,%.3f,%s\n", row, b / 1e9, e / 1e9, other }' >>"$OUT/compare-runs.csv"
-}
-
-# A line of the log with the time, so that the phases of a run can be timed.
-stamp() {
-    echo "time,$1,$(date +%s)"
-}
-
-# A setting of the run, in its output and in host.txt, as the others are.
-record_setting() {
-    echo "setting,$1"
-    if [ -f "$OUT/host.txt" ]; then
-        echo "setting,$1" >>"$OUT/host.txt"
-    fi
-}
-
 # The profiler's run of <name> on <test> at <depth> for <requests>: cycles and
 # retired instructions of the server, on PERF_CPU, as flat tables by symbol.
 profile_image() {
@@ -1901,24 +2035,18 @@ profile_image() {
     rm -f "$OUT/perf-$name-$n-$ptest.data"
 }
 
-# The comparison of prebuilt images. A line whose replies fail verify stops
-# the run; every sample is kept as compare.csv's line,pass,cpus,test,depth,
-# requests,rps,server_cpu_us_per_request,p50_ms,p99_ms, and each test's
-# request count is sized from the
-# fastest image's pilot so that every image runs the same count. The run needs
-# /proc/stat, which the void rule reads, and each measured sample also gives
-# compare-cpu.csv one line,pass,cpus,test,depth,cpu,role,busy,user,system row per
-# server, client and other CPU: the fraction of that CPU's time not idle over the
-# client's run, and its user and kernel shares. The files of the void rule
-# (compare-runs.csv, compare-control.csv, compare-void.csv, profile-void.csv)
-# are described in the header's void rule. compare-limited.csv has one
-# line,pass,cpus,test,depth,client_busy_mean,client_limited row per sample: the
-# mean busy fraction over the client CPUs, and 1 when it is above 0.90, which
-# marks the cell client-limited. Each image's server log, which holds the
-# Whitefoot runtime's per-driver counts when WF_SCHED_REPORT is set, is kept
-# per pass as compare-server-<line>-<cpus>-<pass>.txt.
+# The comparison of prebuilt images: one slice of the engine's measurement (see
+# the header). A line whose replies fail verify stops the run. A client run's
+# seconds, rate and p99 are a row of measurement.csv; where /proc/stat exists
+# each sample also gives compare-cpu.csv one side,round,piece,cpu,role,busy,
+# user,system row per server and client CPU: the fraction of that CPU's time not
+# idle over the client's run, and its user and kernel shares; and
+# compare-limited.csv one side,round,piece,client_busy_mean,client_limited row:
+# the mean busy fraction over the client CPUs, and 1 when it is above 0.90,
+# which marks the cell client-limited. Each image's server log, which holds the
+# Whitefoot runtime's per-driver counts when WF_SCHED_REPORT is set, is kept per
+# round as compare-server-<side>-<cpus>-<round>.txt.
 if [ "$MODE" = compare ]; then
-    total=$(nproc)
     if [ -n "${COMPARE_MAXMEMORY:-}" ]; then
         case $COMPARE_MAXMEMORY in
             *[!0-9]*|0?*)
@@ -1926,10 +2054,7 @@ if [ "$MODE" = compare ]; then
                 exit 1
                 ;;
         esac
-        echo "setting,maxmemory=$COMPARE_MAXMEMORY"
-        if [ -f "$OUT/host.txt" ]; then
-            echo "setting,maxmemory=$COMPARE_MAXMEMORY" >>"$OUT/host.txt"
-        fi
+        record_setting "maxmemory=$COMPARE_MAXMEMORY"
     fi
     case ${COMPARE_AOF:-} in
         ''|true|false) ;;
@@ -1938,204 +2063,21 @@ if [ "$MODE" = compare ]; then
             exit 1
             ;;
     esac
-    echo "setting,aof=${COMPARE_AOF:-false}"
-    if [ -f "$OUT/host.txt" ]; then
-        echo "setting,aof=${COMPARE_AOF:-false}" >>"$OUT/host.txt"
-    fi
-    case ${COMPARE_REFERENCE:-} in
-        ''|true|false) ;;
-        *)
-            echo "COMPARE_REFERENCE must be true, false or empty, not '$COMPARE_REFERENCE'" >&2
-            exit 1
-            ;;
-    esac
-    echo "setting,reference=${COMPARE_REFERENCE:-false}"
-    if [ -f "$OUT/host.txt" ]; then
-        echo "setting,reference=${COMPARE_REFERENCE:-false}" >>"$OUT/host.txt"
-    fi
-    if [ "${COMPARE_REFERENCE:-}" = true ]; then
-        reference_version=$(redis-server --version)
-        case " $reference_version " in
-            *" v=7.2.16 "*) ;;
-            *) echo "COMPARE_REFERENCE requires Redis 7.2.16: $reference_version" >&2; exit 1 ;;
-        esac
-    fi
-    # The void rule reads /proc/stat, so a host without it cannot compare.
+    record_setting "aof=${COMPARE_AOF:-false}"
+    # The client-limited reading is from /proc/stat, so a host without it
+    # cannot compare.
     if [ ! -r /proc/stat ]; then
-        echo "compare needs /proc/stat: the void rule reads the CPUs it does not use" >&2
+        echo "compare needs /proc/stat: the client-limited reading" >&2
         exit 1
     fi
     cpu_record="$OUT/compare-cpu.csv"
-    echo 'line,pass,cpus,test,depth,cpu,role,busy,user,system' >"$cpu_record"
-    echo 'line,pass,cpus,test,depth,client_busy_mean,client_limited' >"$OUT/compare-limited.csv"
-    # The void rule (see the header): its limits, with the files it writes.
-    # summary.py's own test runs first, since ratios reads compare-void.csv.
-    session_start=$(date +%s)
-    OTHER_BUSY_MAX=${COMPARE_OTHER_BUSY_MAX:-0.05}
-    WAIT_MAX=${COMPARE_WAIT_MAX:-600}
-    WAIT_BUDGET=${COMPARE_WAIT_BUDGET:-2700}
-    DEADLINE_MINUTES=${COMPARE_DEADLINE_MINUTES:-115}
-    PROFILE_WAIT_MAX=${COMPARE_PROFILE_WAIT_MAX:-120}
-    PROFILE_DEADLINE_MINUTES=${COMPARE_PROFILE_DEADLINE_MINUTES:-140}
-    case $OTHER_BUSY_MAX in
-        ''|*[!0-9.]*|*.*.*|.|*.) echo "COMPARE_OTHER_BUSY_MAX must be a number such as 0.05, not '$OTHER_BUSY_MAX'" >&2; exit 1 ;;
-    esac
-    for limit in "$WAIT_MAX" "$WAIT_BUDGET" "$DEADLINE_MINUTES" "$PROFILE_WAIT_MAX" "$PROFILE_DEADLINE_MINUTES"; do
-        case $limit in
-            ''|*[!0-9]*) echo "the compare time limits must be whole numbers, not '$limit'" >&2; exit 1 ;;
-        esac
-    done
-    wait_spent=0
-    python3 "$ROOT/research/experiments/redis-bench/summary.py" selftest || exit 1
-    echo 'cpus,idle,loaded,threshold,loops,others,verdict' >"$OUT/compare-control.csv"
-    echo 'cpus,line,attempt,kind,test,depth,start,end,other_busy' >"$OUT/compare-runs.csv"
-    echo 'cpus,pass,number,runs,above,max_busy,threshold' >"$OUT/compare-void.csv"
-    echo 'cpus,line,test,depth,attempt,other_busy,threshold' >"$OUT/profile-void.csv"
-    record_setting "void-threshold=$OTHER_BUSY_MAX"
-    record_setting "void-deadlines-minutes=$DEADLINE_MINUTES,$PROFILE_DEADLINE_MINUTES"
-    record_setting "void-waits-seconds=$WAIT_MAX,$WAIT_BUDGET,$PROFILE_WAIT_MAX"
-    stamp session-start
-    tests=${COMPARE_TESTS:-mset set get}
-    depths=${COMPARE_DEPTHS:-16 1}
-    names=
+    echo 'side,round,piece,cpu,role,busy,user,system' >"$cpu_record"
+    echo 'side,round,piece,client_busy_mean,client_limited' >"$OUT/compare-limited.csv"
     for pair in $IMAGES; do
-        names="$names ${pair%%=*}"
         sha256sum "${pair#*=}" | sed "s/^/image,${pair%%=*},/"
     done
-    if [ "${COMPARE_REFERENCE:-}" = true ]; then
-        names="$names reference"
-    fi
-    reversed=$(echo $names | tr ' ' '\n' | awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) printf "%s ", a[i] }')
-    echo 'line,pass,cpus,test,depth,requests,rps,server_cpu_us_per_request,p50_ms,p99_ms' >"$OUT/compare.csv"
-    for n in ${COMPARE_CPUS:-1 2}; do
-        placement_for_count "$n" "$((total - n < 1 ? 1 : total - n < 16 ? total - n : 16))" || continue
-        PERF_CPU=$(other_cpus_of /proc/stat "$SERVER_CPUS" "$CLIENT_CPUS" perf) || exit 1
-        OTHER_CPUS=$(other_cpus_of /proc/stat "$SERVER_CPUS" "$CLIENT_CPUS" other) || exit 1
-        record_setting "profiler-cpu=$PERF_CPU,other-cpus=$OTHER_CPUS,cpus=$n"
-        if [ -z "$OTHER_CPUS" ]; then
-            echo "compare: no CPU outside the server CPUs $SERVER_CPUS, the client CPUs $CLIENT_CPUS and the profiler's CPU $PERF_CPU: the void rule has nothing to read" >&2
-            exit 1
-        fi
-        other_control
-        stamp control-end
-        for name in $names; do
-            verify "$(compare_arg "$name")"
-        done
-        sizes="$OUT/compare-sizes-$n.txt"
-        : >"$sizes"
-        for test in $tests; do
-            for depth in $depths; do
-                fastest=0
-                for name in $names; do
-                    start "$(compare_arg "$name")"
-                    rate=$(compare_client "$test" "$depth" 1000000 | cut -d, -f1)
-                    stop
-                    fastest=$(awk -v a="$fastest" -v b="$rate" 'BEGIN { print (b > a ? b : a) }')
-                done
-                echo "$test $depth $(awk -v r="$fastest" -v s="${COMPARE_SECONDS:-10}" 'BEGIN { printf "%d", r * s }')" >>"$sizes"
-            done
-        done
-        # Attempts at passes: compare.csv's pass column numbers them, and an
-        # attempt that read busy is void and is run again (see the header).
-        stamp pass-phase-start
-        pass=0
-        clean=0
-        while [ "$clean" -lt "${COMPARE_PASSES:-6}" ]; do
-            if [ $(($(date +%s) - session_start)) -ge $((DEADLINE_MINUTES * 60)) ]; then
-                echo "deadline,$n,no new attempt after $DEADLINE_MINUTES minutes,clean=$clean,wanted=${COMPARE_PASSES:-6}"
-                break
-            fi
-            pass=$((pass + 1))
-            number=$((clean + 1))
-            order=$names
-            if [ $((number % 2)) -eq 0 ]; then
-                order=$reversed
-            fi
-            wait_quiet "$WAIT_MAX" yes
-            stamp "attempt-$pass-start"
-            for name in $order; do
-                start "$(compare_arg "$name")"
-                while read -r test depth requests; do
-                    echo "$name,$pass,$n,$test,$depth,$requests,$(compare_client "$test" "$depth" "$requests")" |
-                        tee -a "$OUT/compare.csv"
-                    finish_run pass "$name" "$pass" "$test" "$depth"
-                    echo "$name,$pass,$n,$test,$depth,$(client_limited "$OUT/compare-busy")" >>"$OUT/compare-limited.csv"
-                    awk -v key="$name,$pass,$n,$test,$depth" '{ print key "," $0 }' \
-                        "$OUT/compare-busy" >>"$cpu_record"
-                done <"$sizes"
-                stop
-                cp "$OUT/server.log" "$OUT/compare-server-$name-$n-$pass.txt"
-            done
-            voided=0
-            readings=$(attempt_void "$OUT/compare-runs.csv" "$n" pass "$pass" "$OTHER_BUSY_MAX") || voided=$?
-            [ "$voided" -le 1 ] || { echo "compare: attempt $pass left no run in compare-runs.csv" >&2; exit 1; }
-            read -r attempt_runs attempt_above attempt_max <<READINGS
-$readings
-READINGS
-            if [ "$voided" -eq 0 ]; then
-                echo "$n,$pass,$number,$attempt_runs,$attempt_above,$attempt_max,$OTHER_BUSY_MAX" >>"$OUT/compare-void.csv"
-                echo "void,$n,attempt $pass (would be pass $number),runs=$attempt_runs,above=$attempt_above,max_other_busy=$attempt_max"
-            else
-                clean=$((clean + 1))
-                echo "clean,$n,attempt $pass is pass $clean,runs=$attempt_runs,max_other_busy=$attempt_max"
-            fi
-            stamp "attempt-$pass-end"
-        done
-        echo "passes,$n,clean=$clean,attempts=$pass,void=$((pass - clean)),wanted=${COMPARE_PASSES:-6}"
-        if [ -n "$PERF" ]; then
-            stamp profile-phase-start
-            # COMPARE_PROFILE lists test and depth pairs, separated by ';'. A
-            # profiled run waits for quiet, and one that read busy is run once
-            # more; one that is still busy, or has no time left to be repeated,
-            # is listed in profile-void.csv (see the header). The list is read
-            # from a file so that a failure ends the run, not a pipeline's
-            # subshell.
-            echo "${COMPARE_PROFILE:-mset 16}" | tr ';' '\n' >"$OUT/compare-profile-list"
-            while read -r ptest pdepth; do
-                test -n "$ptest" || continue
-                requests=$(awk -v t="$ptest" -v d="$pdepth" '$1 == t && $2 == d { print $3 }' "$sizes")
-                test -n "$requests" || { echo "skip,profile,$ptest $pdepth not measured"; continue; }
-                for name in $names; do
-                    profile_attempt=1
-                    while :; do
-                        if [ $(($(date +%s) - session_start)) -lt $((PROFILE_DEADLINE_MINUTES * 60)) ]; then
-                            wait_quiet "$PROFILE_WAIT_MAX" no
-                        fi
-                        profile_image "$name" "$ptest" "$pdepth" "$requests"
-                        finish_run profile "$name" "$profile_attempt" "$ptest" "$pdepth"
-                        above_threshold "$run_other" "$OTHER_BUSY_MAX" || break
-                        if [ "$profile_attempt" -eq 1 ] &&
-                            [ $(($(date +%s) - session_start)) -lt $((PROFILE_DEADLINE_MINUTES * 60)) ]; then
-                            echo "profile,repeat,$name,$ptest $pdepth,other_busy=$run_other"
-                            profile_attempt=2
-                            continue
-                        fi
-                        echo "$n,$name,$ptest,$pdepth,$profile_attempt,$run_other,$OTHER_BUSY_MAX" |
-                            tee -a "$OUT/profile-void.csv"
-                        break
-                    done
-                    # With PERF_C2C set, a second run of the same test records
-                    # perf c2c's load and store samples, which name the cache
-                    # lines several cores write and read in turn.
-                    if [ -n "$PERF_C2C" ]; then
-                        start "$(compare_arg "$name")"
-                        taskset -c "$PERF_CPU" "$PERF" c2c record -p "$server" -o "$OUT/c2c-$name-$n-$ptest.data" >/dev/null 2>&1 &
-                        recorder=$!
-                        sleep 1
-                        compare_client "$ptest" "$pdepth" "$requests" | sed "s/^/c2c,$name,$n,$ptest,/"
-                        kill -INT "$recorder"
-                        wait "$recorder" || true
-                        stop
-                        taskset -c "$PERF_CPU" "$PERF" c2c report -i "$OUT/c2c-$name-$n-$ptest.data" --stdio --full-symbols \
-                            >"$OUT/c2c-$name-$n-$ptest.txt" 2>&1 || true
-                        rm -f "$OUT/c2c-$name-$n-$ptest.data"
-                    fi
-                done
-            done <"$OUT/compare-profile-list"
-            stamp profile-phase-end
-        fi
-    done
-    cat "$OUT/compare.csv"
+    compare_slice || exit 1
+    cat "$OUT/measurement.csv"
     exit 0
 fi
 

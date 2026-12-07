@@ -1,0 +1,412 @@
+# The measurement redis-bench of wf-agents.toml ([ci.measure.redis-bench]): one
+# slice of it, which the engine of wf-agents dispatches on main's file with the
+# commit measured, the commit the work's change began from, the machine it
+# picked, and the rounds and pieces the slice runs. The engine empties the
+# machine for the slice, so nothing here waits for it to be quiet.
+#
+# It measures three sides in one run, each firn image built with `make firn-lto`
+# from its own revision with the compiler release that revision's whitefoot.pin
+# names: `base`, the commit the change began from, `base-twin`, the image of
+# base measured again, which is the run's own noise, and `head`, the commit
+# measured. The measurement itself is `redis-bench.sh compare`
+# (research/experiments/redis-bench/redis-bench.sh), taken from main's commit of
+# this file, so that a work does not change how its own change is measured.
+# It uploads measurement.csv in the artifact `measurement`, which the engine
+# reads, and the other files of the run, with phases.csv, the seconds of each
+# stage, in the artifact redis-bench-<run id>.
+#
+# A built image is kept on the machine by its commit, so that a later slice of
+# the measurement, and a later measurement of the same commit, builds nothing.
+# A compiler built with one LLVM major compiles only under that /usr/bin/clang,
+# and a machine runs one, so a measurement of two commits whose pins name
+# different majors fails where it builds the commit the machine's clang does not
+# suit, and says so: build that commit's image where its clang is, with mode
+# build of redis-bench.yml, and pass that run as `images_run`.
+#
+# This is a workflow of its own, not a mode of redis-bench.yml, because the
+# engine's inputs and redis-bench.yml's own would be more than the 25 inputs
+# that GitHub lets a workflow take. redis-bench.yml measures against the other
+# servers, on the owner's i9-14900K.
+name: redis-bench-measure
+
+# The run's name ends with the machine, as the engine reads it again after a
+# restart, and holds `call`, by which the engine finds the run it asked for.
+run-name: redis-bench-measure ${{ inputs.call }} on ${{ inputs.runner }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The commit to measure, pushed to a branch of the repository already
+        type: string
+        required: true
+      base:
+        description: The commit to measure it against, the one the work's change began from
+        type: string
+        required: true
+      call:
+        description: A value only the request that asks for this run knows, which the run's name holds
+        type: string
+        required: true
+      runner:
+        description: The machine the engine picked for the run, the label of the runner its job runs on
+        type: choice
+        options: [nuc]
+        default: nuc
+      first:
+        description: The number of the slice's first round, from 1
+        type: string
+        required: true
+      rounds:
+        description: How many rounds the slice runs
+        type: string
+        required: true
+      pieces:
+        description: "The pieces the slice measures, apart by spaces, each <test>-<depth>-<cpus>; empty for every piece of tests, depths and cpus"
+        type: string
+        default: ""
+      seconds:
+        description: Seconds of each measured run
+        type: string
+        default: "3"
+      tests:
+        description: "Tests of the pieces, space-separated (redis-bench.sh compare lists them)"
+        type: string
+        default: "mset get"
+      depths:
+        description: Pipeline depths of the pieces
+        type: string
+        default: "16 1"
+      cpus:
+        description: Server CPU counts of the pieces
+        type: string
+        default: "1 2"
+      aof:
+        description: "Start every measured server with the append-only file on (appendfsync everysec), automatic rewrites off and a fresh directory per run; the run fails unless INFO reports aof_enabled:1"
+        type: boolean
+        default: false
+      maxmemory:
+        description: "maxmemory in bytes set with CONFIG SET on every measured server after it starts; empty sets none"
+        type: string
+        default: ""
+      drivers:
+        description: "Whitefoot drivers for each measured image; empty gives one per server CPU"
+        type: string
+        default: ""
+      server_cpus:
+        description: "Server CPUs, comma-separated numbers or ranges such as 0-3, holding exactly as many CPUs as each count in cpus, so give one count. Empty places servers automatically"
+        type: string
+        default: ""
+      client_cpus:
+        description: "Client CPUs, comma-separated numbers or ranges, none on a server CPU's physical core. Empty places clients automatically"
+        type: string
+        default: ""
+      images_run:
+        description: "A run of mode build of redis-bench.yml whose images stand in for the sides base and head, which are then not built"
+        type: string
+        default: ""
+      profile:
+        description: "Record a perf profile of each image, in the slice that runs round 1"
+        type: boolean
+        default: false
+      profile_test:
+        description: The test and depth each image is profiled under
+        type: string
+        default: "mset 16"
+      annotate:
+        description: Symbols whose instructions each profile annotates, space-separated
+        type: string
+        default: ""
+      callers:
+        description: Give each profile sample its DWARF-unwound callers
+        type: boolean
+        default: false
+      c2c:
+        description: "With profile, also record perf c2c on each profiled test: the cache lines several cores contend for"
+        type: boolean
+        default: false
+      sched_report:
+        description: "Set WF_SCHED_REPORT=2 on firn images, so each round's kept server log ends with the Whitefoot runtime's per-driver scheduling counts"
+        type: boolean
+        default: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  actions: read
+  contents: read
+
+# No concurrency group: each run is a slice of a request an agent waits for,
+# which another request must not cancel; the engine runs one at a time on the
+# machine.
+
+jobs:
+  measure:
+    name: redis-bench measure (${{ inputs.runner }})
+    runs-on: [self-hosted, "${{ inputs.runner }}"]
+    # The longest `too_long` of the measurement, the time all its slices may
+    # take together, which no one slice passes.
+    timeout-minutes: 60
+    env:
+      # The session of a measurement in progress, kept outside the job's temp
+      # directory, which the runner empties, so that the next run on the machine
+      # can stop what a cancelled one left.
+      SESSION_FILE: ~/.cache/firn-redis-bench/session
+    steps:
+      - name: Note when the job began
+        run: echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # firn's reference is Redis 7.2.16 (AGENTS.md): its redis-benchmark and
+      # redis-cli drive the measurement. It is built once from the release
+      # archive that tests/redis-suite/reference.sh pins by SHA-256, into a
+      # cache the machine keeps, and put ahead of the packaged ones on PATH.
+      - name: Put the reference Redis 7.2.16 first on PATH
+        run: |
+          bin=$(tests/redis-suite/reference.sh)
+          "$bin/redis-server" --version
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Check the host's tools
+        run: |
+          echo "OUT=$RUNNER_TEMP/redis-bench" >> "$GITHUB_ENV"
+          OUT="$RUNNER_TEMP/redis-bench"
+          # The helpers that run a measurement in a session of its own and stop
+          # what it leaves, sourced by this step and the measurement.
+          cat > "$RUNNER_TEMP/redis-bench-session.sh" <<'HELPERS'
+          session_file=${SESSION_FILE/#\~/$HOME}
+          session_py="$GITHUB_WORKSPACE/research/experiments/redis-bench/session.py"
+          # Stops what the recorded session left, as session.py describes;
+          # fails, keeping the record, when a process of it outlives KILL.
+          stop_recorded() {
+            python3 "$session_py" stop "$session_file"
+          }
+          # Runs redis-bench.sh in a session of its own whose identity it
+          # records before the measurement starts, refusing to start without
+          # the record, with the record's path for redis-bench.sh to register
+          # each server it starts, and stops what the session left when it
+          # ends, however it ends.
+          run_session() {
+            mkdir -p "$(dirname "$session_file")"
+            status=0
+            FIRN_REDIS_BENCH_RECORD=$session_file setsid --wait sh -c 'python3 "$1" record "$2" $$ || exit 1; shift 2; exec sh research/experiments/redis-bench/redis-bench.sh "$@"' run "$session_py" "$session_file" "$@" || status=$?
+            stop_recorded || { [ "$status" -ne 0 ] || status=1; }
+            return $status
+          }
+          HELPERS
+          . "$RUNNER_TEMP/redis-bench-session.sh"
+          # A cancelled slice can leave its servers and clients behind, which
+          # would load the machine this one measures.
+          stop_recorded
+          missing=
+          for tool in clang ld.lld curl python3 git make taskset redis-server redis-benchmark redis-cli; do
+            command -v "$tool" >/dev/null || missing="$missing $tool"
+          done
+          if [ -n "$missing" ]; then
+            echo "missing:$missing"
+            exit 1
+          fi
+          sh research/experiments/redis-bench/redis-bench.sh invocation-selftest
+          sh research/experiments/redis-bench/redis-bench.sh placement-selftest
+          sh research/experiments/redis-bench/redis-bench.sh compare-selftest
+          mkdir -p "$OUT"
+          {
+            echo "kernel: $(uname -srvmo)"
+            echo "cpus: $(nproc)"
+            echo "model: $(awk -F': ' '/^model name/ {print $2; exit}' /proc/cpuinfo)"
+            echo "runner: $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
+            echo "load: $(cat /proc/loadavg)"
+            redis-server --version || true
+            redis-benchmark --version || true
+            { clang --version | head -1; } || true
+            ld.lld --version || true
+          } | tee "$OUT/host.txt"
+          # The seconds of each stage, which redis-bench.sh adds its own to.
+          echo 'stage,seconds' > "$OUT/phases.csv"
+          echo "setup,$(( $(date +%s) - JOB_BEGAN ))" >> "$OUT/phases.csv"
+
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.images_run != '' }}
+        with:
+          name: redis-bench-images
+          run-id: ${{ inputs.images_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/images-run
+
+      # Each tree's own pin names the LLVM major its compiler needs, which the
+      # host's /usr/bin/clang must be (make toolchain-check). An image is kept
+      # by its commit, which holds the pin, in the machine's cache, of which the
+      # twelve latest are kept.
+      - name: Build each side's firn with its pinned compiler
+        env:
+          BASE: ${{ inputs.base }}
+          COMMIT: ${{ inputs.commit }}
+          IMAGES_RUN: ${{ inputs.images_run }}
+        run: |
+          set -o pipefail
+          built=$(date +%s)
+          cache="$HOME/.cache/firn-redis-bench/images"
+          mkdir -p "$cache"
+          images=
+          kept="$RUNNER_TEMP/images-run"
+          for pair in base=$BASE head=$COMMIT base-twin=$BASE; do
+            name=${pair%%=*}
+            stem=${name%-twin}
+            if [ "$stem" != "$name" ]; then
+              images="$images $name=$OUT/$stem"
+              continue
+            fi
+            if [ -f "$kept/$name" ]; then
+              cp "$kept/$name" "$OUT/$name"
+              chmod +x "$OUT/$name"
+              # Old artifacts did not record invocation. Resolve their recorded
+              # source commit first, then inspect its source entry, never ancestry.
+              python3 - "$kept/revisions.csv" "$name" "$IMAGES_RUN" <<'PY' | tee -a "$OUT/revisions.csv"
+          import csv
+          import io
+          import subprocess
+          import sys
+          path, name, run = sys.argv[1:]
+          with open(path, newline="") as source:
+              rows = [r for r in csv.reader(source) if len(r) > 1 and r[:2] == ["revision", name]]
+          if len(rows) != 1:
+              raise SystemExit(f"expected exactly one kept revision record for {name}, found {len(rows)}")
+          row = rows[0]
+          if len(row) < 4 or not row[2] or not row[3]:
+              raise SystemExit(f"invalid kept revision record for {name}: missing commit or pin")
+          if len(row) < 5 or row[4].startswith("kept from run "):
+              if subprocess.run(["git", "cat-file", "-e", row[2] + "^{commit}"], stderr=subprocess.DEVNULL).returncode:
+                  raise SystemExit(f"kept image {name}: recorded source commit {row[2]} is unavailable")
+              entry = subprocess.check_output(["git", "ls-tree", "--name-only", row[2], "--", "firn/server/config.wf"], text=True).strip()
+              invocation = "config" if entry == "firn/server/config.wf" else "positional"
+              provenance = row[4:]
+          else:
+              invocation = row[4]
+              if invocation not in ("config", "positional"):
+                  raise SystemExit(f"kept image {name}: invalid invocation {invocation!r}")
+              provenance = row[5:]
+          record = row[:4] + [invocation, "; ".join(provenance + ["kept from run " + run])]
+          out = io.StringIO(newline="")
+          csv.writer(out).writerow(record)
+          print(out.getvalue(), end="")
+          PY
+              images="$images $name=$OUT/$name"
+              continue
+            fi
+            commit=$(git rev-parse --verify "${pair#*=}^{commit}")
+            invocation=positional
+            if git cat-file -e "$commit:firn/server/config.wf" 2>/dev/null; then invocation=config; fi
+            echo "revision,$name,$commit,$(git show "$commit:whitefoot.pin"),$invocation" | tee -a "$OUT/revisions.csv"
+            if [ -x "$cache/$commit/firn-lto" ]; then
+              echo "image,$name,kept from an earlier slice"
+              cp "$cache/$commit/firn-lto" "$OUT/$name"
+              images="$images $name=$OUT/$name"
+              continue
+            fi
+            tree="$RUNNER_TEMP/tree-$name"
+            # The machine keeps the checkout, and with it the registration of
+            # an earlier run's worktree under a cleaned temp.
+            git worktree prune
+            rm -rf "${tree:?}"
+            git worktree add --detach "$tree" "$commit"
+            git -C "$tree" submodule update --init
+            if make -C "$tree" -n toolchain-check > /dev/null 2>&1; then
+              make -C "$tree" toolchain-check || {
+                echo "$name is $commit, whose whitefoot.pin names a compiler that this machine's /usr/bin/clang does not build: build its image where its clang is, with mode build of redis-bench.yml, and pass that run as images_run" >&2
+                exit 1
+              }
+            elif ! /usr/bin/clang --version | grep -q 'clang version 18\.'; then
+              # A tree whose kit predates the target pins a release built with
+              # Ubuntu 24.04's clang 18 before releases named their major.
+              echo "$name is $commit, whose whitefoot.pin names a release built with LLVM 18, and /usr/bin/clang is not 18: build its image where its clang is, with mode build of redis-bench.yml, and pass that run as images_run" >&2
+              exit 1
+            fi
+            make -C "$tree" firn-lto
+            cp "$tree/build/firn-lto" "$OUT/$name"
+            rm -rf "${cache:?}/${commit:?}.part"
+            mkdir -p "$cache/$commit.part"
+            cp "$tree/build/firn-lto" "$cache/$commit.part/firn-lto"
+            rm -rf "${cache:?}/${commit:?}"
+            mv "$cache/$commit.part" "$cache/$commit"
+            images="$images $name=$OUT/$name"
+          done
+          # Keep the twelve latest images.
+          ls -1t "$cache" | tail -n +13 | while read -r old; do rm -rf "${cache:?}/${old:?}"; done
+          echo "IMAGES=$images" >> "$GITHUB_ENV"
+          echo "build,$(( $(date +%s) - built ))" >> "$OUT/phases.csv"
+
+      - name: Measure
+        timeout-minutes: 55
+        env:
+          SERVER_CPU_LIST: ${{ inputs.server_cpus }}
+          CLIENT_CPU_LIST: ${{ inputs.client_cpus }}
+          WF_SCHED_REPORT: ${{ inputs.sched_report && '2' || '' }}
+          IMAGE_DRIVERS: ${{ inputs.drivers }}
+          PERF_C2C: ${{ inputs.c2c && '1' || '' }}
+          COMPARE_FIRST: ${{ inputs.first }}
+          COMPARE_ROUNDS: ${{ inputs.rounds }}
+          COMPARE_PIECES: ${{ inputs.pieces }}
+          COMPARE_SECONDS: ${{ inputs.seconds }}
+          COMPARE_TESTS: ${{ inputs.tests }}
+          COMPARE_DEPTHS: ${{ inputs.depths }}
+          COMPARE_CPUS: ${{ inputs.cpus }}
+          COMPARE_MAXMEMORY: ${{ inputs.maxmemory }}
+          COMPARE_AOF: ${{ inputs.aof && 'true' || 'false' }}
+          PROFILE: ${{ inputs.profile }}
+          COMPARE_PROFILE: ${{ inputs.profile_test }}
+          PERF_ANNOTATE: ${{ inputs.annotate }}
+          PERF_CALLERS: ${{ inputs.callers && '1' || '' }}
+          PERF_FREQUENCY: ${{ inputs.callers && '999' || '4999' }}
+        run: |
+          set -o pipefail
+          . "$RUNNER_TEMP/redis-bench-session.sh"
+          if [ "$PROFILE" = true ]; then
+            # The first perf that can count a task: the one on PATH, as the
+            # machine installs it, then Ubuntu's per-kernel linux-tools builds.
+            PERF=
+            for candidate in $(command -v perf 2>/dev/null) \
+              $(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null); do
+              if "$candidate" stat -e task-clock true >/dev/null 2>&1; then
+                PERF=$candidate
+                break
+              fi
+            done
+            echo "perf: ${PERF:-none} $(${PERF:-false} --version 2>/dev/null) paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)" | tee -a "$OUT/host.txt"
+            if [ -n "$PERF" ]; then
+              export PERF
+            else
+              echo "no perf that can count a task; profiles skipped" | tee -a "$OUT/host.txt"
+            fi
+          fi
+          run_session compare 2>&1 | tee "$OUT/bench.txt"
+
+      - name: Publish the host and the revisions
+        if: always()
+        run: |
+          {
+            echo "## redis-bench measure"
+            echo
+            echo '```text'
+            cat "$OUT/host.txt" "$OUT/revisions.csv" "$OUT/phases.csv" 2>/dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # What the engine reads.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: measurement
+          path: ${{ runner.temp }}/redis-bench/measurement.csv
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: redis-bench-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/redis-bench/*.csv
+            ${{ runner.temp }}/redis-bench/*.txt
