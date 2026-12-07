@@ -45,6 +45,17 @@ network cases give different results in the two builds; or the CPU-heavy case
 is more than 25% slower in fragments than whole (#651 measured 18% to 21%, 1.50
 s against 1.81 s and 1.77 s, and the owner took that cost).
 
+**Criterion after measuring.** The 57 s above was #651's build plus the 27 to 31
+s its network cases then took; the suite is 389 cases now and takes 103 to 149 s
+without the build, so no build could meet it (see Results). The criterion that
+judges the change is the build's saving: rejected, or reported to the owner and
+not adopted, if the build after a one-line edit is not 25 s or less with
+fragments at the median, or saves less than 25 s against whole at the median,
+each measured three times; or the network cases give different results; or the
+CPU-heavy case is more than 25% slower. The totals of the `test` target and the
+cold build are reported, not judged. Measured: 16.99 s and 34.1 s saved, the same
+results, no slowdown: the change is adopted.
+
 **Not decided here.** Whether the test program also takes `-O1` (#651's
 report: Firn's build 58.53 s down to 47.91 s) is left to the owner; no flag is
 added. It could not be measured here: see Results.
