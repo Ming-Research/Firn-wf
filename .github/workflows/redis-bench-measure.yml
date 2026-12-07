@@ -51,7 +51,7 @@ on:
       runner:
         description: The machine the engine picked for the run, the label of the runner its job runs on
         type: choice
-        options: [nuc, 14900k]
+        options: [nuc]
         default: nuc
       first:
         description: The number of the slice's first round, from 1

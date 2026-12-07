@@ -29,5 +29,5 @@ The comparison of two firn revisions is the declared measurement redis-bench, ru
 - rejected: an agent proposed a machine lock in Whitefoot-kit that every project's 14900K tests share and a measurement takes alone; the owner rejected it, because it needs a separate kit item this work would wait for, and every agent's tests would queue for up to an hour during a measurement.
 
 ### decision benchmark-baseline-against-other-servers-stays-on-the-14900k
-The baseline against the four other servers needs seven or more cores, which the NUC lacks, so it runs on the whole 14900K, each run on the owner's word at a time the owner picks.
-- rejected: an agent proposed declaring the baseline as a measurement on the NUC like the comparison; the owner rejected it, because it needs seven or more cores and the NUC has four.
+The baseline against the four other servers needs seven or more cores, so it runs on the whole 14900K, each run on the owner's word at a time the owner picks.
+- replaced: agents dispatching the baseline themselves, beside other jobs on the 14900K, was on main; the owner changed it, because each run takes the whole machine.
