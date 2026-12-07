@@ -329,8 +329,9 @@ gate-sync:
 	echo "gate-sync: the compiler is given no path of the tree; only the fragment build of the test program splits it into functions"; \
 	default="$$(env -u FIRN_TEST_BUILD $(MAKE) $$common firn-test | compiles)"; \
 	printf '%s\n' "$$default" | grep -qF -- '--fragments function' || fail "make firn-test without FIRN_TEST_BUILD does not build fragments: $$default"; \
-	selected="$$(env -u FIRN_TEST_BUILD $(MAKE) --no-print-directory -n -o gate-sync -o $(WHITEFOOTC) -o $(PIN) check | grep -oE '[[:space:]]FIRN=[^[:space:]]+' | sed 's/^[[:space:]]*//' | sort -u)"; \
-	[ "$$selected" = "FIRN=$(BUILD)/firn-test-whole" ] || fail "make check without FIRN_TEST_BUILD runs the network cases on [$$selected], not on the whole-program test program"; \
+	plan="$$(env -u FIRN_TEST_BUILD $(MAKE) --no-print-directory -n -o gate-sync -o $(WHITEFOOTC) -o $(PIN) check 2>&1)" || fail "make -n check failed: $$plan"; \
+	selected="$$(printf '%s\n' "$$plan" | grep -oE '(^|[[:space:]])FIRN=[^[:space:]]+' | sed 's/^[[:space:]]*//' | sort -u)"; \
+	[ "$$selected" = "FIRN=$(BUILD)/firn-test-whole" ] || fail "make check without FIRN_TEST_BUILD runs the network cases on [$$selected], not on the whole-program test program; the lines of its plan that name FIRN or firn-test: $$(printf '%s\n' "$$plan" | grep -e FIRN -e firn-test | head -20)"; \
 	echo "gate-sync: firn-test builds fragments and make check runs the whole-program test program, with FIRN_TEST_BUILD unset"; \
 	sets() { awk -v job="$$1" '/^[^ #]/ { top = ($$0 == "env:"); cur = ""; env = 0 } /^  [^ #]/ { cur = $$1; env = 0 } /^    [^ #]/ { env = ($$0 == "    env:") } job == "" && top && $$0 == "  FIRN_TEST_BUILD: whole" { found = 1 } job != "" && cur == job ":" && env && $$0 == "      FIRN_TEST_BUILD: whole" { found = 1 } END { exit !found }'; }; \
 	sets < $$workflow || fail "check.yml does not set FIRN_TEST_BUILD: whole in its workflow-level env"; \
