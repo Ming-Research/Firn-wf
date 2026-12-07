@@ -126,13 +126,15 @@ CLEAN_TMP := $(ROOT)/tests/clean-tmp.sh
 # The tests of the benchmark client (research/experiments/redis-bench/workload)
 # run last: the benchmark's numbers are claims of the research records. The
 # script of the benchmark tests its own invocation, placement and measurement
-# slice against stand-ins, which build and start no server.
+# slice against stand-ins, which build and start no server; the summary of the
+# pubsub and zset baselines tests its own judgement.
 # list-ceiling is a test of its own, which the gate runs beside this one.
 test: firn-test
 	sh $(CLEAN_TMP) --self-test
 	sh $(ROOT)/research/experiments/redis-bench/redis-bench.sh invocation-selftest
 	sh $(ROOT)/research/experiments/redis-bench/redis-bench.sh placement-selftest
 	sh $(ROOT)/research/experiments/redis-bench/redis-bench.sh compare-selftest
+	python3 -B $(ROOT)/research/experiments/redis-bench/summary.py selftest
 	@redis_bin=$$(REDIS_COMPAT_CACHE="$(REDIS_COMPAT_CACHE)" $(ROOT)/tests/redis-suite/reference.sh) && \
 	FIRN=$(BUILD)/firn-test REDIS_SERVER="$$redis_bin/redis-server" \
 	  sh $(CLEAN_TMP) cargo test --manifest-path $(ROOT)/tests/Cargo.toml --locked -- --skip rewrite_faults:: --show-output
