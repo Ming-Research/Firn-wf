@@ -59,7 +59,7 @@
 # and a trigger by a pull request would run anyone's code on the owner's
 # machine.
 name: fast
-run-name: fast ${{ inputs.call }}
+run-name: fast ${{ inputs.call }} on ${{ inputs.runner }}
 
 on:
   workflow_dispatch:
@@ -70,6 +70,11 @@ on:
       call:
         description: A value only the request that asks for this run knows, which the run's name holds
         required: true
+      runner:
+        description: The machine the engine picked for the run, the label of the runners its self-hosted jobs run on, which the run's name holds
+        # The default is there only so that an engine installed before wf-agents PR694 can dispatch this workflow; it is removed once the installed engine is at or after PR694.
+        required: false
+        default: '14900k'
       tests:
         description: The tests to run, each name followed by a line break
         required: false
@@ -103,7 +108,7 @@ env:
 jobs:
   tests:
     name: tests (14900k)
-    runs-on: [self-hosted, 14900k]
+    runs-on: [self-hosted, "${{ inputs.runner }}"]
     timeout-minutes: ${{ fromJSON(vars.FIRN_FAST_JOB_MINUTES || '20') }}
     env:
       TESTS_SUITE: tests (14900k)
