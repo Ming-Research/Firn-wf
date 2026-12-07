@@ -24,5 +24,5 @@ The gate compiles ten pairs of faulty and corrected forms of real Redis-family s
 
 ### decision firn-test-program-builds-in-function-fragments-and-the-full-check-builds-it-whole
 The network cases' test program is built with `--fragments function` where a build tree is kept, and the full check and a job whose checkout is new each time build it whole.
-- replaced: building the test program whole for every use was on main; the owner changed it, because a build tree that keeps its fragments rebuilds only what an edit changed, at the cost of a slower build from nothing and a slower CPU-heavy case (data: `research/investigations/firn/test-build-fragments.md`).
+- replaced: building the test program whole for every use was on main; the owner changed it, because a kept tree rebuilds only what an edit changed, at the cost of a slower cold build and CPU-heavy case (data: `research/investigations/firn/test-build-fragments.md`).
 - rejected: an agent proposed building the test program in fragments for every run, the full check included; the owner rejected it, because the program that ships is built whole and the full check must run the network cases against that build.
