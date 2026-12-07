@@ -34,7 +34,7 @@
 ## R. Measurements — changes under `research/`, or a performance claim
 
 - [ ] **R1 — firn's comparison.** An attribution compares `make firn-lto`
-  builds on the 14900K.
+  builds, as the measurement `redis-bench` on the NUC or on the 14900K.
 
 ## D. Documents — changed Markdown
 
