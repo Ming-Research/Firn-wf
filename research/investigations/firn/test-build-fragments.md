@@ -133,9 +133,25 @@ the target, less the build rows above, takes 103 to 149 s here. The 57 s of
 of zero seconds the target would still take longer. What carries over from #651
 is the saving.
 
-Every one of these six runs passed: the network cases give the same results in
-the two builds. (The full check's network job runs the whole program; its own
-run is on the merge.)
+These six runs passed. Counting every run of the real `test` target of this
+work, fragments passed 13 times and failed twice, both on one commit (the
+`bytes_new` measuring commit, run 47804595626 and 47805458217), and whole passed
+4 times and failed never. So the claim that the results are the same is for the
+six paired runs and the whole's four, not a proof of the two builds' equality:
+- 47804595626: `firn_rewrite_keeps_concurrent_non_idempotent_writes_exactly_once`
+  failed ('rewrite did not finish') in the fragment build; the case fails at its
+  60 s limit in both builds under load (below, 47812254466).
+- 47805458217: `rewrite_scan::reconciled_scan_long_history_completes_under_writes_without_duplicate_effects`
+  failed ('the continuous writer must observe S1', rewrite_scan.rs:1042) in the
+  fragment build, inside the whole `test` target. Its load average was not
+  recorded. The cause was not found. Alone it passed in the fragment build on
+  that same commit (1.02 s, 47806396870), and 20 of 20 times alone with 32 busy
+  loops running (load average 9 to 34), 10 in each build, in 0.61 to 0.98 s
+  (47917031670). Whole's observed `test` runs show no such failure, but that is 4
+  runs, so it is not shown that fragments do not make this case likelier to fail.
+  The failure is reported as observed once in fragments, cause not examined.
+(The full check's network job runs the whole program; its own run is on the
+merge.)
 
 ### The CPU-heavy case
 
