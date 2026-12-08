@@ -18,7 +18,7 @@ path = "design/constitution.md"
 # Where an agent keeps what it makes for research, committed: research/investigations/ and research/experiments/.
 research = "research/"
 # How an agent names a test to `run_tests`, as check.yml, design-readiness.yml and fast.yml name it in their JUnit.
-test_names = "a test of firn by its target in TESTS of the Makefile: `firn`, `test` (every network case and the benchmark client's tests), `list-ceiling`, `redis-suite` (the whole Redis suite), `design-lint`, `gate-sync`, `safety-witnesses`, `aof-sync-fault`, `design-ready` or `pin-ready`; or one test inside them, as TEST_FAMILIES of the Makefile names it: `network::<case>` for one case of the cargo test `network` by its path, such as `network::pubsub::soft_output_limit_closes_a_subscriber_whose_backlog_stays_over_8_mib_for_60_seconds` or `network::rewrite_faults::<name>`; `bench-client::<test>` for one test of the benchmark client (research/experiments/redis-bench/workload); `redis-suite/<unit>` for one unit of the Redis suite as the suite lists it, such as `redis-suite/unit/type/hash`. Name the single tests a change touches: the whole `test` and `redis-suite` take minutes, longer than a fast check's budget"
+test_names = "a test of firn by its target in TESTS of the Makefile: `firn`, `test` (every network case and the benchmark client's tests), `list-ceiling`, `redis-suite` (the whole Redis suite), `design-lint`, `gate-sync`, `safety-witnesses`, `aof-sync-fault`, `design-ready` or `pin-ready`; or one test inside them, as TEST_FAMILIES of the Makefile names it: `network::<case>` for one case of the cargo test `network` by its path: `network::<file>::<name>` for a case in tests/<file>.rs (the file is a module of the cargo test) and `network::<name>` for one in tests/network.rs itself, such as `network::zset_algebra::zset_algebra_orders_a_great_many_named_sets_in_time_proportional_to_their_number` or `network::rewrite_faults::<name>`; `bench-client::<test>` for one test of the benchmark client (research/experiments/redis-bench/workload); `redis-suite/<unit>` for one unit of the Redis suite as the suite lists it, such as `redis-suite/unit/type/hash`. Name the single tests a change touches, found by their `fn` names in tests/. A fast check is for seconds: the engine refuses a request whose tests' median times in earlier fast checks together pass its budget of 40 seconds. The whole `test`, `redis-suite` and `aof-sync-fault` take minutes, a few cases wait for real time (the pub/sub soft output limit's two cases wait 60 and 70 seconds), and a big unit of the Redis suite (`redis-suite/unit/type/list`, `redis-suite/unit/tracking`) takes minutes: name none of them; the check before the merge runs them all"
 
 # Where firn's tests are, as git pathspecs, which are all a line that changes only the tests may change: the network
 # cases, the Redis suite's runner and lists and the list-ceiling fixture under tests/, and the safety witnesses the gate
@@ -45,6 +45,12 @@ workflow = "fast.yml"
 # builds again only what the work changed. aof-sync-fault needs a device only root can make, so it runs in a job of the
 # same workflow on GitHub's ubuntu-24.04.
 runners = ["14900k"]
+# How long the tests a request names may take together, which the engine holds a request to by the medians of each
+# test's times in earlier fast runs (a request over it is refused with each median said) and which run-tests.py holds a
+# run to. 40 s is above the longest case that checks Redis 7.2.16 against firn on many-node trees (31 s) and below the
+# cases that wait for real time (60 s and over). What builds the programs the tests run is not counted: fast.yml builds
+# them before the tests. research/investigations/firn/fast-check-time.md holds the reasons.
+budget = "40s"
 # The inputs that carry how long the named tests may take together, which run-tests.py holds them to, and the work a
 # run is for, whose tree on the 14900k keeps its builds.
 budget_input = "budget_seconds"

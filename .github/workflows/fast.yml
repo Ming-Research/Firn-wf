@@ -26,6 +26,9 @@
 #   the named tests may take together in a job. run-tests.py stops the test
 #   running when it is spent and reports it, and each test not yet started,
 #   as such. Empty, as in a run asked by hand, is no budget.
+# - The step that builds what the named tests run is not under the budget:
+#   the budget and the engine's median of each test's times are the tests'
+#   own.
 # - The repository variable FIRN_FAST_TEST_MINUTES, else 15: the test step's
 #   limit, past which GitHub fails the step and the steps after it still
 #   write the results.
@@ -300,6 +303,35 @@ jobs:
           bin=$(tests/redis-suite/reference.sh)
           "$bin/redis-server" --version
           echo "REDIS_SERVER=$bin/redis-server" >> "$GITHUB_ENV"
+
+      # The programs the named tests run, built here so that the time a test is
+      # held to (the budget, and the median of its times that the engine
+      # judges a request by) is the test's own: `make network-case` and `make
+      # redis-suite-unit` build their program first, and the first test named
+      # after an edit would take the build's 17 to 21 s with it, a cold build's
+      # 154 to 173 s. The build is the Test step's own make: same targets, same
+      # environment. A build that fails stops nothing: the test makes the
+      # program again and reports the compiler's diagnostic as its own failure.
+      - name: Build what the named tests run
+        if: steps.names.outputs.compiler == 'true'
+        continue-on-error: true
+        run: |
+          cd "$FIRN_SRC"
+          test_program=false firn=false
+          while IFS= read -r name; do
+            case "$name" in
+              test|network::*) test_program=true ;;
+              firn|redis-suite|redis-suite/*) firn=true ;;
+            esac
+          done < "$RUNNER_TEMP/names"
+          if [ "$test_program" = true ]; then
+            make firn-test \
+              && cargo test --manifest-path tests/Cargo.toml --locked --test network --no-run \
+              || echo "The test program did not build here; each test builds it again."
+          fi
+          if [ "$firn" = true ]; then
+            make firn || echo "firn did not build here; each test builds it again."
+          fi
 
       # The names within the budget (TESTS_BUDGET), each test within the stop
       # (TESTS_STOP); the Redis suite runs a unit again once past a test that
