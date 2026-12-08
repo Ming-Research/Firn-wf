@@ -11746,23 +11746,27 @@ fn firn_replays_each_interrupted_rewrite_step() {
     }
 }
 
-fn rewrite_large_fixture(program: &CompiledProgram) {
+/// An incremental file of `seeds` 512-byte keys, which a rewrite with
+/// rdb-key-save-delay set scans one position at a time.
+fn rewrite_large_fixture(program: &CompiledProgram, seeds: u64) {
     multipart_files(program, &[("appendonly.aof.1.base.aof", &[]), ("appendonly.aof.1.incr.aof", &[])], &rewrite_manifest(1, 1));
     let mut bytes = Vec::new();
     let value = "x".repeat(512);
-    for index in 0..16000 {
+    for index in 0..seeds {
         bytes.extend(resp(&["SET", &format!("seed:{index}"), &value]));
     }
     std::fs::write(program.working_directory().join("appendonlydir/appendonly.aof.1.incr.aof"), bytes).unwrap();
 }
 
+/// The scan lasts about 3 ms a seed with the three writers running, and each
+/// writer sends hundreds of thousands of statements during it, all of which
+/// restart replays: 16000 seeds took 54 s of rewrite and 12 s of replay. The
+/// writers' counts are free (each runs at least 100), and 2000 seeds still
+/// keep the rewrite in progress when it is asserted so.
 #[test]
 fn firn_rewrite_keeps_concurrent_non_idempotent_writes_exactly_once() {
-    let t0 = Instant::now();
-    let mut phases: Vec<String> = Vec::new();
     let program = CompiledProgram::from_environment();
-    rewrite_large_fixture(&program);
-    phases.push(format!("PHASE fixture {:?}", t0.elapsed()));
+    rewrite_large_fixture(&program, 2000);
     let port_lease = support::lease_port();
     let port = port_lease.port();
     let text = port.to_string();
@@ -11788,26 +11792,20 @@ fn firn_rewrite_keeps_concurrent_non_idempotent_writes_exactly_once() {
             (operation, count)
         }));
     }
-    phases.push(format!("PHASE first server ready {:?}", t0.elapsed()));
     rewrite_key_delay(&mut control, "100");
     rewrite_start(&mut control);
     assert_eq!(rewrite_info(&mut control)["aof_rewrite_in_progress"], "1", "fixture must overlap the rewrite");
     control.write_all(&resp(&["BGREWRITEAOF"])).unwrap();
     expect_replies(&mut control, b"-ERR Background append only file rewriting already in progress\r\n", "one rewrite at a time");
-    phases.push(format!("PHASE rewrite started {:?}", t0.elapsed()));
     assert_eq!(rewrite_wait(&mut control)["aof_last_bgrewrite_status"], "ok");
-    phases.push(format!("PHASE rewrite done {:?}", t0.elapsed()));
     running.store(false, std::sync::atomic::Ordering::Release);
     let expected: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
-    phases.push(format!("PHASE workers joined {:?} counts {:?}", t0.elapsed(), expected));
     rewrite_stop(&mut control, child);
-    phases.push(format!("PHASE first server stopped {:?}", t0.elapsed()));
     let port_lease = support::lease_port();
     let port = port_lease.port();
     let text = port.to_string();
     let child = program.spawn_on_route(true, &[b"--port", text.as_bytes(), b"--firn-clients", b"0", b"--appendonly", b"yes", b"--appendfilename", b"appendonly.aof"]).with_port(&port_lease);
     let mut client = connect_when_ready(port, &child);
-    phases.push(format!("PHASE second server ready {:?}", t0.elapsed()));
     for (operation, count) in expected {
         match operation {
             "INCR" => {
@@ -11832,14 +11830,12 @@ fn firn_rewrite_keeps_concurrent_non_idempotent_writes_exactly_once() {
         }
     }
     rewrite_stop(&mut client, child);
-    phases.push(format!("PHASE end {:?}", t0.elapsed()));
-    panic!("{}", phases.join(" | "));
 }
 
 #[test]
 fn firn_shutdown_cancels_scan_before_rotation() {
     let program = CompiledProgram::from_environment();
-    rewrite_large_fixture(&program);
+    rewrite_large_fixture(&program, 16000);
     let port_lease = support::lease_port();
     let port = port_lease.port();
     let text = port.to_string();
@@ -12013,7 +12009,7 @@ fn firn_automatic_rewrite_minimum_is_strict() {
 #[test]
 fn firn_simultaneous_rewrites_in_one_directory_keep_independent_datasets() {
     let program = CompiledProgram::from_environment();
-    rewrite_large_fixture(&program);
+    rewrite_large_fixture(&program, 16000);
     let directory = program.working_directory().join("appendonlydir");
     let seed = std::fs::read(directory.join("appendonly.aof.1.incr.aof")).unwrap();
     for (prefix, owner) in [("appendonly.aof", "first"), ("second.aof", "second")] {
