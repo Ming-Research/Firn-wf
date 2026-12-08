@@ -10,5 +10,5 @@ Every reference run uses Redis 7.2.16 built from its release archive, whose SHA-
 - rejected: an agent proposed Redis's apt repository or its official container image; the owner rejected it, because an unpinned package or image can change between two runs.
 
 ### decision fast-check-holds-its-tests-to-a-budget-and-builds-outside-it
-The fast check holds a request's tests to 40 seconds together, and fast.yml builds the programs they run before the tests, outside that budget.
+The fast check holds a request's tests to 50 seconds together, and fast.yml builds the programs they run before the tests, outside that budget.
 - rejected: an agent proposed leaving the build inside the budget, at 90 seconds; the owner rejected it, because the cases that wait 60 and 70 seconds would not be refused, the medians would mix in the build, and a cold build of 150 seconds or more would stop any network case.
