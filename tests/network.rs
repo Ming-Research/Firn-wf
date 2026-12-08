@@ -11746,20 +11746,27 @@ fn firn_replays_each_interrupted_rewrite_step() {
     }
 }
 
-fn rewrite_large_fixture(program: &CompiledProgram) {
+/// An incremental file of `seeds` 512-byte keys, which a rewrite with
+/// rdb-key-save-delay set scans one position at a time.
+fn rewrite_large_fixture(program: &CompiledProgram, seeds: u64) {
     multipart_files(program, &[("appendonly.aof.1.base.aof", &[]), ("appendonly.aof.1.incr.aof", &[])], &rewrite_manifest(1, 1));
     let mut bytes = Vec::new();
     let value = "x".repeat(512);
-    for index in 0..16000 {
+    for index in 0..seeds {
         bytes.extend(resp(&["SET", &format!("seed:{index}"), &value]));
     }
     std::fs::write(program.working_directory().join("appendonlydir/appendonly.aof.1.incr.aof"), bytes).unwrap();
 }
 
+/// The scan lasts about 3 ms a seed with the three writers running, and each
+/// writer sends hundreds of thousands of statements during it, all of which
+/// restart replays: 16000 seeds took 54 s of rewrite and 12 s of replay. The
+/// writers' counts are free (each runs at least 100), and 2000 seeds still
+/// keep the rewrite in progress when it is asserted so.
 #[test]
 fn firn_rewrite_keeps_concurrent_non_idempotent_writes_exactly_once() {
     let program = CompiledProgram::from_environment();
-    rewrite_large_fixture(&program);
+    rewrite_large_fixture(&program, 2000);
     let port_lease = support::lease_port();
     let port = port_lease.port();
     let text = port.to_string();
@@ -11828,7 +11835,7 @@ fn firn_rewrite_keeps_concurrent_non_idempotent_writes_exactly_once() {
 #[test]
 fn firn_shutdown_cancels_scan_before_rotation() {
     let program = CompiledProgram::from_environment();
-    rewrite_large_fixture(&program);
+    rewrite_large_fixture(&program, 16000);
     let port_lease = support::lease_port();
     let port = port_lease.port();
     let text = port.to_string();
@@ -12002,7 +12009,7 @@ fn firn_automatic_rewrite_minimum_is_strict() {
 #[test]
 fn firn_simultaneous_rewrites_in_one_directory_keep_independent_datasets() {
     let program = CompiledProgram::from_environment();
-    rewrite_large_fixture(&program);
+    rewrite_large_fixture(&program, 16000);
     let directory = program.working_directory().join("appendonlydir");
     let seed = std::fs::read(directory.join("appendonly.aof.1.incr.aof")).unwrap();
     for (prefix, owner) in [("appendonly.aof", "first"), ("second.aof", "second")] {

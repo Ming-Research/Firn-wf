@@ -942,7 +942,10 @@ fn hard_output_limit_closes_slow_subscriber_and_other_subscriber_keeps_receiving
 }
 
 /// The soft cases keep firn running past the shared 60-second program
-/// deadline: one waits out the 60-second interval, the other 70 seconds.
+/// deadline: one waits out the 60-second interval, the other 70 seconds. The
+/// interval is Redis's default and firn does not let CONFIG change it, so
+/// their time cannot be cut; the fast check's budget keeps them to the check
+/// before a merge.
 const SOFT_CASE_LIMIT: Duration = Duration::from_secs(150);
 
 /// Reads what the kernel still holds for a closed subscriber and requires the
