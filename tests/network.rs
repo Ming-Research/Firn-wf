@@ -11758,8 +11758,11 @@ fn rewrite_large_fixture(program: &CompiledProgram) {
 
 #[test]
 fn firn_rewrite_keeps_concurrent_non_idempotent_writes_exactly_once() {
+    let t0 = Instant::now();
+    let mut phases: Vec<String> = Vec::new();
     let program = CompiledProgram::from_environment();
     rewrite_large_fixture(&program);
+    phases.push(format!("PHASE fixture {:?}", t0.elapsed()));
     let port_lease = support::lease_port();
     let port = port_lease.port();
     let text = port.to_string();
@@ -11785,20 +11788,26 @@ fn firn_rewrite_keeps_concurrent_non_idempotent_writes_exactly_once() {
             (operation, count)
         }));
     }
+    phases.push(format!("PHASE first server ready {:?}", t0.elapsed()));
     rewrite_key_delay(&mut control, "100");
     rewrite_start(&mut control);
     assert_eq!(rewrite_info(&mut control)["aof_rewrite_in_progress"], "1", "fixture must overlap the rewrite");
     control.write_all(&resp(&["BGREWRITEAOF"])).unwrap();
     expect_replies(&mut control, b"-ERR Background append only file rewriting already in progress\r\n", "one rewrite at a time");
+    phases.push(format!("PHASE rewrite started {:?}", t0.elapsed()));
     assert_eq!(rewrite_wait(&mut control)["aof_last_bgrewrite_status"], "ok");
+    phases.push(format!("PHASE rewrite done {:?}", t0.elapsed()));
     running.store(false, std::sync::atomic::Ordering::Release);
     let expected: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+    phases.push(format!("PHASE workers joined {:?} counts {:?}", t0.elapsed(), expected));
     rewrite_stop(&mut control, child);
+    phases.push(format!("PHASE first server stopped {:?}", t0.elapsed()));
     let port_lease = support::lease_port();
     let port = port_lease.port();
     let text = port.to_string();
     let child = program.spawn_on_route(true, &[b"--port", text.as_bytes(), b"--firn-clients", b"0", b"--appendonly", b"yes", b"--appendfilename", b"appendonly.aof"]).with_port(&port_lease);
     let mut client = connect_when_ready(port, &child);
+    phases.push(format!("PHASE second server ready {:?}", t0.elapsed()));
     for (operation, count) in expected {
         match operation {
             "INCR" => {
@@ -11823,6 +11832,8 @@ fn firn_rewrite_keeps_concurrent_non_idempotent_writes_exactly_once() {
         }
     }
     rewrite_stop(&mut client, child);
+    phases.push(format!("PHASE end {:?}", t0.elapsed()));
+    panic!("{}", phases.join(" | "));
 }
 
 #[test]
