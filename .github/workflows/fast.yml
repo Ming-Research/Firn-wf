@@ -93,7 +93,6 @@ jobs:
     timeout-minutes: ${{ fromJSON(vars.FIRN_FAST_JOB_MINUTES || '20') }}
     env:
       TESTS_SUITE: tests (${{ inputs.runner }})
-      TESTS_JUNIT: ${{ runner.temp }}/test-results/fast-tests.xml
       REDIS_COMPAT_CACHE: ${{ github.workspace }}/build/redis-compat-cache
     steps:
       - name: Check out the requested revision
@@ -110,6 +109,7 @@ jobs:
         env:
           GIVEN: ${{ inputs.tests }}
         run: |
+          echo "TESTS_JUNIT=$RUNNER_TEMP/test-results/fast-tests.xml" >> "$GITHUB_ENV"
           printf '%s\n' "$GIVEN" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF && !seen[$0]++' \
             | grep -vxF -f <(printf '%s\n' $ROOT_TESTS) > "$RUNNER_TEMP/names" || true
           echo "Named here:"
