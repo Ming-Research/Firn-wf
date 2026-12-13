@@ -144,8 +144,7 @@ Whitefoot gap; a change to them is made in
 [Whitefoot-kit](https://github.com/Ming-Research/Whitefoot-kit).
 
 Before writing Whitefoot code, read the kit's
-[README.md](whitefoot-kit/README.md) and its writing guide
-[docs/writing.md](whitefoot-kit/docs/writing.md).
+[README.md](whitefoot-kit/README.md) and the manual it names.
 
 ## Reports
 

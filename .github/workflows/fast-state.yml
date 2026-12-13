@@ -24,6 +24,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  hosted:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./whitefoot-kit/ci/compiler-cache
+        with:
+          path: |
+            build/firn-cache
+            build/firn-test-cache
+          warm: firn firn-test
+
   main:
     name: main's tree on the 14900k
     runs-on: [self-hosted, 14900k]

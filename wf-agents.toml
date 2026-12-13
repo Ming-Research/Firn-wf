@@ -44,7 +44,9 @@ workflow = "fast.yml"
 # and that machine keeps each work's tree, with firn's builds and the reference Redis, between runs, so a work's run
 # builds again only what the work changed. aof-sync-fault needs a device only root can make, so it runs in a job of the
 # same workflow on GitHub's ubuntu-24.04.
-runners = ["14900k"]
+# When the local runners are busy, the hosted job uses the same tests and
+# restores Whitefoot compiler records from the last compatible main build.
+runners = ["14900k", "github"]
 # How long the tests a request names may take together, which the engine holds a request to by the medians of each
 # test's times in earlier fast runs (a request over it is refused with each median said) and which run-tests.py holds a
 # run to. 50 s is above the median of 44.8 s that the earlier readings of the many-node sorted-set case give: the case

@@ -37,7 +37,11 @@
 # - The repository variable FIRN_FAST_ROOT_JOB_MINUTES, else 30: the limit of
 #   the job on GitHub's machine, whose device and builds take longer.
 #
-# The tests run on the owner's own machine, the self-hosted runner 14900k, as
+# GitHub takes a request when the local runners are busy. It restores
+# whitefootc's records from main and installs the pinned release's LLVM.
+# An older checkout without the kit action still builds from source.
+#
+# Normally the tests run on the owner's own machine, the self-hosted runner 14900k, as
 # the fast workflow of wf-agents does, because an agent waits for this
 # workflow each time it asks for tests. Every runner of that machine runs as
 # one user, so each work keeps its own tree in that user's home
@@ -74,7 +78,7 @@ on:
         description: A value only the request that asks for this run knows, which the run's name holds
         required: true
       runner:
-        description: The machine the engine picked for the run, the label of the runners its self-hosted jobs run on, which the run's name holds
+        description: A self-hosted runner label or github for a fresh Ubuntu machine
         # The default is there only so that an engine installed before wf-agents PR694 can dispatch this workflow; it is removed once the installed engine is at or after PR694.
         required: false
         default: '14900k'
@@ -110,11 +114,12 @@ env:
 
 jobs:
   tests:
-    name: tests (14900k)
-    runs-on: [self-hosted, "${{ inputs.runner }}"]
+    name: tests (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner == 'github' && 'ubuntu-24.04' || fromJSON(format('["self-hosted","{0}"]', inputs.runner)) }}
     timeout-minutes: ${{ fromJSON(vars.FIRN_FAST_JOB_MINUTES || '20') }}
     env:
-      TESTS_SUITE: tests (14900k)
+      FAST_RUNNER: ${{ inputs.runner }}
+      TESTS_SUITE: tests (${{ inputs.runner }})
       FAST_STATE_REPO: ${{ github.server_url }}/${{ github.repository }}
     steps:
       # The runner keeps ci/ from one job to the next. The checkout below
@@ -123,13 +128,24 @@ jobs:
       # set` then refuses whitefoot-kit. So each job checks out into a
       # directory made anew, whatever a job before left there; the checkout
       # and the kit take about a second each.
+      - name: Check out the requested revision on GitHub
+        if: inputs.runner == 'github'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
       - name: Remove what a job before checked out beside this workflow
+        if: inputs.runner != 'github'
         run: rm -rf ci
 
       # This workflow's own files as main holds them, with the kit: the
       # script that keeps the work's tree, and run-tests.py for the job's end
       # when the tree could not be made. The commit to test goes to the tree.
       - id: checkout
+        if: inputs.runner != 'github'
         uses: actions/checkout@v4
         with:
           path: ci
@@ -143,14 +159,22 @@ jobs:
       - name: Check out the kit beside this workflow
         id: kit
         run: |
-          git -C ci submodule update --init --depth 1 whitefoot-kit
-          echo "TESTS_JUNIT=$RUNNER_TEMP/test-results/tests (14900k).xml" >> "$GITHUB_ENV"
+          if [ "$FAST_RUNNER" = github ]; then
+            echo "FIRN_SRC=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+            echo "REDIS_COMPAT_CACHE=$GITHUB_WORKSPACE/build/redis-compat-cache" >> "$GITHUB_ENV"
+            echo "KIT_DIR=whitefoot-kit" >> "$GITHUB_ENV"
+          else
+            git -C ci submodule update --init --depth 1 whitefoot-kit
+            echo "KIT_DIR=ci/whitefoot-kit" >> "$GITHUB_ENV"
+          fi
+          echo "TESTS_JUNIT=$RUNNER_TEMP/test-results/fast-tests.xml" >> "$GITHUB_ENV"
           rm -rf "$RUNNER_TEMP/test-results"
 
       # The work's tree, brought to the commit and held by this job alone.
       # A run asked by hand uses the tree `manual`; no run but
       # fast-state.yml's uses main's.
       - name: Take the work's tree
+        if: inputs.runner != 'github'
         env:
           WORK: ${{ inputs.work }}
           COMMIT: ${{ inputs.commit }}
@@ -220,8 +244,14 @@ jobs:
       # installed, from the machine's own apt lists into the job's directory
       # with `dpkg -x`, which needs no root; the packages are kept in the
       # runner's tool cache, so each is downloaded once.
+      - name: Install the suite tools on GitHub
+        if: inputs.runner == 'github' && (steps.names.outputs.tcl == 'true' || steps.names.outputs.strace == 'true')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tcl8.6 patch strace
+
       - name: Get the tools the machine lacks, without root
-        if: steps.names.outputs.tcl == 'true' || steps.names.outputs.strace == 'true'
+        if: inputs.runner != 'github' && (steps.names.outputs.tcl == 'true' || steps.names.outputs.strace == 'true')
         env:
           TCL: ${{ steps.names.outputs.tcl }}
           STRACE: ${{ steps.names.outputs.strace }}
@@ -278,8 +308,20 @@ jobs:
       # major its release names. The machine keeps its own, which no job may
       # change, so the job checks it (make toolchain-check, which downloads
       # the compiler first when build/ lacks it) and installs nothing.
+      - name: Restore main's compiler cache on GitHub
+        if: inputs.runner == 'github' && steps.names.outputs.compiler == 'true' && hashFiles('whitefoot-kit/ci/compiler-cache/action.yml') != ''
+        uses: ./whitefoot-kit/ci/compiler-cache
+        with:
+          path: |
+            build/firn-cache
+            build/firn-test-cache
+
+      - name: Install the pinned release's LLVM on GitHub
+        if: inputs.runner == 'github' && steps.names.outputs.compiler == 'true'
+        run: make toolchain
+
       - name: Download the pinned compiler and check the machine's LLVM
-        if: steps.names.outputs.compiler == 'true'
+        if: inputs.runner != 'github' && steps.names.outputs.compiler == 'true'
         run: |
           cd "$FIRN_SRC"
           make toolchain-check
@@ -354,7 +396,7 @@ jobs:
           CHECKOUT: ${{ steps.checkout.outcome }}
           KIT: ${{ steps.kit.outcome }}
         run: |
-          if [ "$CHECKOUT" != success ]; then
+          if [ "$FAST_RUNNER" != github ] && [ "$CHECKOUT" != success ]; then
             echo "::error::fast: the checkout of this workflow's files into ci/ failed, so no test ran and no results were written; its step's log says why."
             exit 1
           fi
@@ -362,16 +404,16 @@ jobs:
             echo "::error::fast: the checkout of the kit into ci/whitefoot-kit failed, so no test ran and no results were written; its step's log says why."
             exit 1
           fi
-          ci/whitefoot-kit/ci/run-tests.py --end "$STATUS"
+          "$KIT_DIR/ci/run-tests.py" --end "$STATUS"
 
       - name: Let go of the work's tree
-        if: always()
+        if: always() && inputs.runner != 'github'
         run: ci/.github/fast-state.sh leave
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: junit-14900k
+          name: junit-fast
           path: ${{ runner.temp }}/test-results/
           if-no-files-found: ignore
           retention-days: 14
