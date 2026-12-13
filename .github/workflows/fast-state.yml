@@ -1,0 +1,29 @@
+# The full gate builds whole programs. Warm fragments for the named tests on main.
+name: Warm fast checks
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fast-state
+  cancel-in-progress: true
+
+jobs:
+  hosted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./whitefoot-kit/ci/compiler-cache
+        with:
+          path: |
+            build/firn-cache
+            build/firn-test-cache
+          warm: firn firn-test
